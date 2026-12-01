@@ -1,7 +1,7 @@
 /**
  * Shared recording-reader tests (B8) — v1 loads with the "unproven"
- * label, v2 loads, v3 is rejected, and path resolution prefers the
- * platform-wise folder over the legacy flat folder.
+ * label, v2 loads, v3 is rejected, and path resolution is
+ * platform-wise only (the legacy flat path was removed in n2).
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -55,16 +55,17 @@ describe('recording reader', () => {
     expect(() => readRecordingFile(bad)).toThrow(/schemaVersion 3/);
   });
 
-  it('prefers the platform-wise path over the legacy flat path', () => {
-    writeRecording(projectRoot, '.test-orbit/recordings/login-flow.json', 1);
+  it('resolves the platform-wise path', () => {
     const platformFile = writeRecording(projectRoot, '.test-orbit/android/recordings/login-flow.json', 2);
     expect(resolveRecordingPath(projectRoot, 'android', 'login-flow')).toBe(platformFile);
     expect(readRecording(projectRoot, 'android', 'login-flow').version).toBe(2);
   });
 
-  it('falls back to the flat path and fails loudly when neither exists', () => {
+  it('ignores a legacy flat-path file and fails loudly when only it exists (n2)', () => {
     writeRecording(projectRoot, '.test-orbit/recordings/login-flow.json', 1);
-    expect(readRecording(projectRoot, 'android', 'login-flow').version).toBe(1);
+    expect(() => readRecording(projectRoot, 'android', 'login-flow')).toThrow(
+      /No recording "login-flow" found at .*android\/recordings\/login-flow\.json/,
+    );
     expect(() => readRecording(projectRoot, 'android', 'missing')).toThrow(/No recording "missing"/);
   });
 });

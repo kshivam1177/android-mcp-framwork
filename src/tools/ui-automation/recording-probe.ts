@@ -8,10 +8,11 @@
  * navigation comparison, element resolution, `recordAction()`). When no
  * recording is active the probe is inert and touches no device.
  *
- * Platform note: only Android has a hierarchy provider in the handler
- * path today (`AutomationBackend` is ADB-only). A recording on another
- * platform still records every action — without screen/variant info and
- * with an explicit note saying why, never a pretended detection.
+ * The hierarchy provider comes from the B1 factory: Android wraps the
+ * handler backend's dump; iOS/Flutter have no source in the handler
+ * path (no WDA URL or Patrol dump reaches the handlers), so the
+ * factory names what is missing and the probe records that reason on
+ * the action — never a pretended detection.
  */
 import type { AutomationBackend } from '../../automation/backend.js';
 import { getRecordingInfo, isRecording, recordAction } from '../../automation/recorder.js';
@@ -20,7 +21,7 @@ import { DetectVariantUseCase } from '../../testorbit/application/detect-variant
 import { RecordingDetector } from '../../testorbit/application/record-action.js';
 import type { RecordDetection } from '../../testorbit/application/record-action.js';
 import type { StableSelector } from '../../testorbit/domain/types.js';
-import { AndroidHierarchyProvider } from '../../testorbit/infrastructure/hierarchy-provider.js';
+import { createHierarchyProvider } from '../../testorbit/infrastructure/hierarchy-provider-factory.js';
 import { VariantStore } from '../../testorbit/infrastructure/variant-store.js';
 import { dumpHierarchyWithRetry, getScreenSize } from './_shared.js';
 
@@ -48,19 +49,27 @@ export async function startRecordingProbe(
 ): Promise<RecordingProbe> {
   const info = getRecordingInfo();
   if (info === null || !isRecording(targetId)) return { detector: null, before: null };
-  if (info.platform !== 'android') {
+  let provider;
+  try {
+    if (info.platform === 'android') {
+      provider = createHierarchyProvider('android', {
+        android: {
+          dumpXml: () => dumpHierarchyWithRetry(backend, targetId),
+          getDisplay: () => getScreenSize(targetId),
+        },
+      });
+    } else {
+      // No WDA URL or Patrol dump reaches the handler path: the factory
+      // names what is missing, and the probe records that reason.
+      provider = createHierarchyProvider(info.platform, {});
+    }
+  } catch (error) {
     return {
       detector: null,
       before: null,
-      unavailableReason:
-        `screen detection is not wired for platform "${info.platform}": ` +
-        'no hierarchy provider in the handler path, so the action is recorded without screen/variant info',
+      unavailableReason: error instanceof Error ? error.message : String(error),
     };
   }
-  const provider = new AndroidHierarchyProvider(
-    () => dumpHierarchyWithRetry(backend, targetId),
-    () => getScreenSize(targetId),
-  );
   const store = new VariantStore(info.projectRoot, info.platform);
   const detector = new RecordingDetector({
     useCase: new DetectVariantUseCase(store),

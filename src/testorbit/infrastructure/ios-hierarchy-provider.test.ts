@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { WebDriverAgentHierarchyProvider, parseWdaSource } from './ios-hierarchy-provider.js';
+import { fetchWdaWindowSize, WebDriverAgentHierarchyProvider, parseWdaSource } from './ios-hierarchy-provider.js';
 import { TestOrbitError } from '../domain/errors.js';
 
 /**
@@ -129,5 +129,50 @@ describe('WebDriverAgentHierarchyProvider', () => {
       },
     );
     await expect(provider.dumpHierarchy()).rejects.toMatchObject({ code: 'WDA_UNREACHABLE' });
+  });
+
+  it('captures a screenshot from /screenshot as PNG bytes (m2)', async () => {
+    const provider = new WebDriverAgentHierarchyProvider(
+      'http://127.0.0.1:8100',
+      { width: 390, height: 844 },
+      async (url) => {
+        expect(url).toBe('http://127.0.0.1:8100/screenshot');
+        return { value: Buffer.from('png-bytes').toString('base64') };
+      },
+    );
+    expect(await provider.captureScreenshot()).toEqual(Buffer.from('png-bytes'));
+  });
+
+  it('reports a typed error when /screenshot carries no image', async () => {
+    const provider = new WebDriverAgentHierarchyProvider(
+      'http://127.0.0.1:8100',
+      { width: 390, height: 844 },
+      async () => ({ value: '' }),
+    );
+    await expect(provider.captureScreenshot()).rejects.toMatchObject({ code: 'WDA_SOURCE_INVALID' });
+  });
+});
+
+describe('fetchWdaWindowSize', () => {
+  it('reads the display size from /window/size', async () => {
+    const size = await fetchWdaWindowSize('http://127.0.0.1:8100/', async (url) => {
+      expect(url).toBe('http://127.0.0.1:8100/window/size');
+      return { value: { width: 390, height: 844 } };
+    });
+    expect(size).toEqual({ width: 390, height: 844 });
+  });
+
+  it('reports a typed error when WebDriverAgent is unreachable', async () => {
+    await expect(
+      fetchWdaWindowSize('http://127.0.0.1:8100', async () => {
+        throw new Error('connect ECONNREFUSED 127.0.0.1:8100');
+      }),
+    ).rejects.toMatchObject({ code: 'WDA_UNREACHABLE' });
+  });
+
+  it('reports a typed error when /window/size carries no size', async () => {
+    await expect(fetchWdaWindowSize('http://127.0.0.1:8100', async () => ({ value: {} }))).rejects.toMatchObject({
+      code: 'WDA_SOURCE_INVALID',
+    });
   });
 });

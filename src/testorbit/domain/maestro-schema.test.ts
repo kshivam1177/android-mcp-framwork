@@ -1,7 +1,8 @@
 /**
  * Pinned Maestro schema — validation cases (Phase 4, Task 0 + C2).
  *
- * The pinned set is exactly the nine C2 commands. These tests assert
+ * The pinned set is exactly the ten C2 commands (nine C2 + M3
+ * scrollUntilVisible). These tests assert
  * the whitelist (an unknown command fails) and the YAML round trip
  * (config + `---` + commands). They use hand-built command objects
  * only — no sample flow is shipped (Phase 4 constraint).
@@ -15,7 +16,7 @@ import {
 } from './maestro-schema.js';
 
 describe('pinned Maestro command set', () => {
-  it('covers exactly the nine C2 commands', () => {
+  it('covers exactly the ten C2 commands', () => {
     expect([...MAESTRO_COMMANDS].sort()).toEqual(
       [
         'assertNotVisible',
@@ -25,6 +26,7 @@ describe('pinned Maestro command set', () => {
         'launchApp',
         'longPressOn',
         'pressKey',
+        'scrollUntilVisible',
         'swipe',
         'tapOn',
       ].sort(),
@@ -44,9 +46,10 @@ describe('pinned Maestro command set', () => {
         { assertVisible: { id: 'com.shop.app:id/pay' } },
         { assertNotVisible: 'Loading…' },
         { clearState: null },
+        { scrollUntilVisible: { element: { id: 'com.shop.app:id/footer' }, direction: 'DOWN', maxScrolls: 8 } },
       ],
     );
-    expect(flow.commands).toHaveLength(9);
+    expect(flow.commands).toHaveLength(10);
   });
 
   it('rejects a command outside the pinned set', () => {

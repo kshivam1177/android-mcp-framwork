@@ -6,7 +6,10 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { parseUiHierarchy } from '../../automation/uiHierarchy.js';
 import { validateRecordingId } from '../../automation/recorder.js';
+import { matchesStableSelector } from '../../testorbit/core/matcher.js';
 import type { TestOrbitRecordedAction, TestOrbitRecordingDocument } from '../../testorbit/domain/recording-schemas.js';
+import { TestOrbitError } from '../../testorbit/domain/errors.js';
+import type { StableSelector } from '../../testorbit/domain/types.js';
 import { readRecordingFile, resolveRecordingPath } from '../../testorbit/infrastructure/recording-reader.js';
 import { withErrorHandling, textResult } from '../../utils/response.js';
 import { resolveTargetAndBackend, getScreenSize } from './_shared.js';
@@ -18,54 +21,114 @@ export const workflow = 'ui-automation';
 
 const MAX_RECORDING_BYTES = 2 * 1024 * 1024;
 
-function selectorMatches(node: UiNode, selector: NonNullable<TestOrbitRecordedAction['selector']>): boolean {
-  const fields = Object.entries(selector).filter(([, value]) => Boolean(value));
-  if (!fields.length) return false;
-  return fields.every(([key, value]) => {
-    const actual = key === 'resourceId' ? node.resourceId
-      : key === 'contentDesc' ? node.contentDesc
-      : key === 'className' ? node.className
-      : key === 'text' ? node.text : undefined;
-    return actual === value;
-  });
+/**
+ * Narrow a recorded selector to stable fields only (B5): the v1 shape
+ * may still carry `text`, which must never match — text is not a
+ * stable selector.
+ */
+export function stableSelectorOfRecorded(selector: NonNullable<TestOrbitRecordedAction['selector']>): StableSelector {
+  const stable: StableSelector = {};
+  if (selector.resourceId !== undefined) stable.resourceId = selector.resourceId;
+  if (selector.contentDesc !== undefined) stable.contentDesc = selector.contentDesc;
+  if (selector.className !== undefined) stable.className = selector.className;
+  return stable;
 }
 
 async function readRecording(projectRoot: string, flowId: string): Promise<TestOrbitRecordingDocument> {
   const safeId = validateRecordingId(flowId);
   const file = resolveRecordingPath(projectRoot, 'android', safeId);
   const size = fsSync.statSync(file).size;
-  if (size > MAX_RECORDING_BYTES) throw new Error(`Recording exceeds the ${MAX_RECORDING_BYTES}-byte safety limit.`);
+  if (size > MAX_RECORDING_BYTES) {
+    throw new TestOrbitError(
+      'RECORDING_INVALID',
+      `Recording exceeds the ${MAX_RECORDING_BYTES}-byte safety limit.`,
+      'Re-record a shorter flow, or split it into two recordings.',
+      { flowId: safeId },
+    );
+  }
   const { document: value } = readRecordingFile(file);
   if (value.flowId !== safeId || !Array.isArray(value.actions) || value.actions.length < 1 || value.actions.length > 500) {
-    throw new Error('Invalid recording format: expected a matching flowId and 1-500 actions.');
+    throw new TestOrbitError(
+      'RECORDING_INVALID',
+      'Invalid recording format: expected a matching flowId and 1-500 actions.',
+      'Re-record the flow, or fix the recording JSON by hand.',
+      { flowId: safeId },
+    );
   }
   for (const action of value.actions) {
-    if (!action || !['tap', 'long_press', 'swipe', 'type_text', 'key_press'].includes(action.type)) throw new Error('Recording contains an unsupported action type.');
-    if (typeof action.id !== 'string' || typeof action.durationMs !== 'number') throw new Error('Recording contains a malformed action.');
+    if (!action || !['tap', 'long_press', 'swipe', 'type_text', 'key_press'].includes(action.type)) {
+      throw new TestOrbitError(
+        'RECORDING_INVALID',
+        'Recording contains an unsupported action type.',
+        'Re-record the flow with a supported action, or convert it with orbit convert.',
+        { flowId: safeId },
+      );
+    }
+    if (typeof action.id !== 'string' || typeof action.durationMs !== 'number') {
+      throw new TestOrbitError(
+        'RECORDING_INVALID',
+        'Recording contains a malformed action.',
+        'Re-record the flow, or fix the recording JSON by hand.',
+        { flowId: safeId },
+      );
+    }
   }
   return value;
 }
 
-async function resolveCoordinates(action: TestOrbitRecordedAction, targetId: string): Promise<{ x: number; y: number }> {
-  if (action.normalizedCoordinates) {
-    const size = await getScreenSize(targetId);
-    return { x: Math.round(action.normalizedCoordinates.x * size.width), y: Math.round(action.normalizedCoordinates.y * size.height) };
+/**
+ * Require a selector on an element-targeted action: tap/long-press
+ * replay has no coordinate fallback, so an action without one fails
+ * loudly instead of tapping saved coordinates.
+ */
+export function requireActionSelector(action: TestOrbitRecordedAction): NonNullable<TestOrbitRecordedAction['selector']> {
+  if (action.selector === undefined) {
+    throw new TestOrbitError(
+      'SELECTOR_REQUIRED',
+      `Action "${action.id}" (${action.type}) has no selector; coordinate fallback was removed — replay needs a stable selector.`,
+      'Re-record the flow so the action carries a stable selector, or convert it with orbit convert.',
+      { actionId: action.id, actionType: action.type },
+    );
   }
-  if (action.coordinates) return { x: action.coordinates.x, y: action.coordinates.y };
-  throw new Error('Action has neither a semantic selector nor saved coordinates.');
+  return action.selector;
 }
 
-async function findSelectorNode(backend: Awaited<ReturnType<typeof resolveTargetAndBackend>>['backend'], targetId: string, selector: NonNullable<TestOrbitRecordedAction['selector']>): Promise<UiNode> {
+export async function findSelectorNode(backend: Awaited<ReturnType<typeof resolveTargetAndBackend>>['backend'], targetId: string, selector: NonNullable<TestOrbitRecordedAction['selector']>): Promise<UiNode> {
+  const stable = stableSelectorOfRecorded(selector);
+  if (Object.keys(stable).length === 0) {
+    throw new TestOrbitError(
+      'SELECTOR_REQUIRED',
+      'Action has a selector with no stable fields (no resourceId, contentDesc, or className); it cannot be matched.',
+      'Re-record the flow so the action carries a stable selector, or convert it with orbit convert.',
+      { targetId },
+    );
+  }
   const nodes = parseUiHierarchy(await backend.dumpHierarchy(targetId));
-  const matches = nodes.filter((node) => selectorMatches(node, selector));
-  if (matches.length !== 1) throw new Error(`Selector matched ${matches.length} UI elements; refusing ambiguous replay.`);
-  return matches[0]!;
+  const matches = nodes.filter((node) => matchesStableSelector(node, stable));
+  if (matches.length !== 1) {
+    throw new TestOrbitError(
+      'SELECTOR_AMBIGUOUS',
+      `Selector matched ${matches.length} UI elements; refusing ambiguous replay.`,
+      'Re-learn the screen so the element carries a unique stable selector, then re-record the flow.',
+      { targetId, matches: String(matches.length) },
+    );
+  }
+  const match = matches[0];
+  if (match === undefined) {
+    throw new TestOrbitError(
+      'SELECTOR_AMBIGUOUS',
+      'Selector matched no UI elements.',
+      'Drive the app to the recorded screen state, or re-learn the screen and re-record the flow.',
+      { targetId },
+    );
+  }
+  return match;
 }
 
 export function register(server: McpServer) {
   return server.registerTool(toolName, {
     title: 'Replay UI Recording',
-    description: 'Replay a saved orbit_start_recording/orbit_stop_recording flow. Semantic selectors are preferred; coordinate actions are scaled to the current display size. Stops on first failure by default and saves a timestamped report plus failure screenshot/hierarchy evidence.',
+    description: 'Replay a saved orbit_start_recording/orbit_stop_recording flow. Tap and long-press actions require a stable selector — an action with no selector fails loudly instead of falling back to saved coordinates; matching uses the shared stable-selector rule (resourceId, contentDesc, className — never text). Stops on first failure by default and saves a timestamped report plus failure screenshot/hierarchy evidence.',
     inputSchema: {
       flowId: z.string().min(1).max(80).regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/),
       targetId: z.string().optional().describe('Optional target override; defaults to the currently selected Android device.'),
@@ -89,11 +152,8 @@ export function register(server: McpServer) {
         switch (action.type) {
           case 'tap':
           case 'long_press': {
-            let coordinates: { x: number; y: number };
-            if (action.selector) {
-              const node = await findSelectorNode(backend, target.id, action.selector);
-              coordinates = { x: node.centerX, y: node.centerY };
-            } else coordinates = await resolveCoordinates(action, target.id);
+            const node = await findSelectorNode(backend, target.id, requireActionSelector(action));
+            const coordinates = { x: node.centerX, y: node.centerY };
             if (action.type === 'tap') await backend.tap(target.id, coordinates.x, coordinates.y);
             else await backend.longPress(target.id, coordinates.x, coordinates.y, action.durationMs);
             break;
@@ -109,12 +169,26 @@ export function register(server: McpServer) {
                 endY: Math.round(action.normalizedSwipe.endY * size.height),
               };
             }
-            if (!swipe) throw new Error('Swipe action has no coordinates.');
+            if (!swipe) {
+              throw new TestOrbitError(
+                'ACTION_INVALID',
+                `Swipe action "${action.id}" has no coordinates.`,
+                'Re-record the flow so the swipe carries coordinates.',
+                { actionId: action.id, actionType: 'swipe' },
+              );
+            }
             await backend.swipe(target.id, swipe.startX, swipe.startY, swipe.endX, swipe.endY, action.durationMs);
             break;
           }
           case 'type_text':
-            if (action.redacted || action.text === undefined) throw new Error('Typed text was redacted or omitted; replace it in the recording JSON before replay.');
+            if (action.redacted || action.text === undefined) {
+              throw new TestOrbitError(
+                'ACTION_INVALID',
+                `Typed text for action "${action.id}" was redacted or omitted; replace it in the recording JSON before replay.`,
+                'Edit the recording JSON to restore the typed text.',
+                { actionId: action.id, actionType: 'type_text' },
+              );
+            }
             if (action.selector) {
               const node = await findSelectorNode(backend, target.id, action.selector);
               await backend.tap(target.id, node.centerX, node.centerY);
@@ -122,7 +196,14 @@ export function register(server: McpServer) {
             await backend.typeText(target.id, action.text);
             break;
           case 'key_press':
-            if (!action.keyCode) throw new Error('Key action has no keyCode.');
+            if (!action.keyCode) {
+              throw new TestOrbitError(
+                'ACTION_INVALID',
+                `Key action "${action.id}" has no keyCode.`,
+                'Re-record the flow so the key action carries a keyCode.',
+                { actionId: action.id, actionType: 'key_press' },
+              );
+            }
             await backend.keyEvent(target.id, action.keyCode);
             break;
         }

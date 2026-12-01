@@ -2,12 +2,16 @@
  * Pinned Maestro schema (Phase 4, Task 0 + C2) — the exact Maestro
  * commands the converter may emit, no more, no less.
  *
- * Pinned command set (9): `launchApp`, `tapOn`, `inputText`,
+ * Pinned command set (10): `launchApp`, `tapOn`, `inputText`,
  * `longPressOn`, `swipe`, `pressKey`, `assertVisible`,
- * `assertNotVisible`, `clearState`. Validation is YAML-parses plus the
+ * `assertNotVisible`, `clearState`, `scrollUntilVisible` (bounded
+ * scroll-to-find, M3: verified against Maestro's own docs and source
+ * — `YamlScrollUntilVisible.kt`, test resource
+ * `079_scroll_until_visible.yaml`; see
+ * `src/testorbit/maestro-capability-verification.md`). Validation is YAML-parses plus the
  * command whitelist below: a generated file is parsed as two YAML
  * documents (config, then commands) and every command must match one
- * of the nine shapes, or validation fails naming the command.
+ * of the ten shapes, or validation fails naming the command.
  *
  * Task 0 findings (code-based; see
  * `src/testorbit/maestro-capability-verification.md`):
@@ -25,7 +29,7 @@ import { parseAllDocuments, stringify } from 'yaml';
 import { z } from 'zod';
 import { TestOrbitError } from './errors.js';
 
-/** The nine Maestro commands the converter may emit (C2). */
+/** The ten Maestro commands the converter may emit (C2 + M3). */
 export const MAESTRO_COMMANDS = [
   'launchApp',
   'tapOn',
@@ -36,6 +40,7 @@ export const MAESTRO_COMMANDS = [
   'assertVisible',
   'assertNotVisible',
   'clearState',
+  'scrollUntilVisible',
 ] as const;
 export type MaestroCommandName = (typeof MAESTRO_COMMANDS)[number];
 
@@ -47,7 +52,7 @@ export const MaestroSelectorSchema = z.union([
 ]);
 export type MaestroSelector = z.infer<typeof MaestroSelectorSchema>;
 
-/** One Maestro command: exactly one of the nine pinned keys. */
+/** One Maestro command: exactly one of the ten pinned keys. */
 export const MaestroCommandSchema = z.union([
   z
     .object({
@@ -76,6 +81,20 @@ export const MaestroCommandSchema = z.union([
   z.object({ assertVisible: MaestroSelectorSchema }).strict(),
   z.object({ assertNotVisible: MaestroSelectorSchema }).strict(),
   z.object({ clearState: z.union([z.null(), z.object({}).strict()]) }).strict(),
+  z
+    .object({
+      scrollUntilVisible: z
+        .object({
+          element: MaestroSelectorSchema,
+          direction: z.enum(['UP', 'DOWN', 'LEFT', 'RIGHT']).optional(),
+          maxScrolls: z.number().int().positive().optional(),
+          speed: z.number().int().positive().optional(),
+          visibilityPercentage: z.number().int().positive().optional(),
+          centerElement: z.boolean().optional(),
+        })
+        .strict(),
+    })
+    .strict(),
 ]);
 export type MaestroCommand = z.infer<typeof MaestroCommandSchema>;
 

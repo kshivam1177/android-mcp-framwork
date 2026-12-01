@@ -16,6 +16,7 @@ time on a real app. No public demo app is used as a stand-in.
 | Syntax-only validation mode? | **No dedicated mode found.** | Plan fallback applies: Phase 4 Verify validates generated YAML with the pinned Zod schema (`parseMaestroYaml`), not a dry run. |
 | `assertVisible` by resource-id? | **Yes.** `assertVisible: { id: "<resourceId>" }`; `tapOn` accepts the same `{ id }` selector. | Maestro selector docs (text / id / accessibility). |
 | Per-step timing in Maestro's report? | **Yes, via `--debug-output`.** `maestro test --format junit --output <file>` writes per-flow JUnit; the `--debug-output` directory holds `commands-*.json` (command execution metadata: status, duration, errors) — that is the per-step timing source the Runner parses. JUnit alone is per-flow, not per-step. | Maestro CLI source (`maestro-cli/.../report/`, `--debug-output` option). |
+| `scrollUntilVisible`? | **Yes.** `- scrollUntilVisible: { element: { id \| text }, direction: DOWN, maxScrolls: 20, speed, visibilityPercentage, centerElement }` — scrolls until the target is visible, bounded by `maxScrolls`. | Maestro flow docs; source `maestro-orchestra/.../yaml/YamlScrollUntilVisible.kt`, test resource `079_scroll_until_visible.yaml`. Added to the pinned schema as the tenth command (M3, 2026-12-01); the export emits it before every `tapOn`/`longPressOn` with `direction: DOWN`, `maxScrolls: 8` (the same bound as `interact_screen`'s swipe loop). |
 | Long-press? | **Yes, as `longPressOn`** (also `tapOn` with `longPress: true`). The plan draft's `longPress` command name does not exist. | Maestro flow docs; pinned name is `longPressOn`. |
 | Swipe syntax? | **Yes.** `swipe: { direction: UP\|DOWN\|LEFT\|RIGHT, duration: <ms> }`, or start/end percentages. | Maestro flow docs (`YamlSwipe`). |
 | `pressKey`? | **Yes.** `- pressKey: ENTER` / `BACK` / `HOME` (Android key names). | Maestro flow docs. |
@@ -23,11 +24,14 @@ time on a real app. No public demo app is used as a stand-in.
 
 ## What the pinned schema covers
 
-Exactly the nine C2 commands — `launchApp`, `tapOn`, `inputText`,
+Exactly the ten C2 commands — `launchApp`, `tapOn`, `inputText`,
 `longPressOn`, `swipe`, `pressKey`, `assertVisible`,
-`assertNotVisible`, `clearState` — validated as YAML-parses plus the
-command whitelist. Anything outside the nine fails validation naming
-the command.
+`assertNotVisible`, `clearState`, `scrollUntilVisible` — validated as YAML-parses plus the
+command whitelist. Anything outside the ten fails validation naming
+the command. The export emits `scrollUntilVisible` before every
+`tapOn`/`longPressOn` (bounded scroll-to-find, `maxScrolls: 8`) and
+an `assertVisible` for the first step's own variant immediately after
+`launchApp` (m1).
 
 ## Pending live proof
 

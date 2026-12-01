@@ -6,10 +6,11 @@
  * Accepts v1 + v2, rejects v3+ explicitly (the rejection lives here,
  * not in `recorder.ts`, which never reads recordings back). v1
  * recordings yield no edges and are labelled "unproven / start-stop
- * only". Paths resolve platform-wise first
- * (`<platform>/recordings/<flowId>.json`); the legacy flat path
- * (`.test-orbit/recordings/`) is still accepted so
- * pre-test-orbit recordings keep replaying.
+ * only". Paths resolve platform-wise only
+ * (`<platform>/recordings/<flowId>.json`) — the legacy flat path
+ * (`.test-orbit/recordings/`) was removed in n2 (2026-12-01): nothing
+ * writes there (recordings land platform-wise), so a flat file is no
+ * longer found.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -77,22 +78,20 @@ export function readRecordingFile(filePath: string): RecordingReadResult {
 }
 
 /**
- * Resolve one recording's path: platform-wise first, legacy flat second.
+ * Resolve one recording's path (platform-wise only, n2).
  *
  * @param projectRoot - Project root (absolute).
  * @param platform - Target platform.
  * @param flowId - Recording id (file name without `.json`).
  * @returns The absolute path of the existing recording file.
- * @throws TestOrbitError when no recording file exists at either path.
+ * @throws TestOrbitError when no recording file exists at the platform path.
  */
 export function resolveRecordingPath(projectRoot: string, platform: Platform, flowId: string): string {
   const platformPath = path.join(getPlatformDir(projectRoot, platform), 'recordings', `${flowId}.json`);
   if (fs.existsSync(platformPath)) return platformPath;
-  const flatPath = path.join(projectRoot, '.test-orbit', 'recordings', `${flowId}.json`);
-  if (fs.existsSync(flatPath)) return flatPath;
   throw new TestOrbitError(
     'FILE_READ_FAILED',
-    `No recording "${flowId}" found at ${platformPath} or ${flatPath}.`,
+    `No recording "${flowId}" found at ${platformPath}.`,
     'Record the flow first, or check the flow id and platform.',
     { flowId, platform },
   );

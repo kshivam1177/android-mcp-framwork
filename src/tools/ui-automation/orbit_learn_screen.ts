@@ -9,11 +9,12 @@ import { describeLearnScreenDiff, diffLearnedScreens } from '../../testorbit/cor
 import { deriveElementIds } from '../../testorbit/core/element-id.js';
 import { stableSelectorOf } from '../../testorbit/core/matcher.js';
 import { isInteractiveNode } from '../../testorbit/core/screen-identity.js';
-import { TestOrbitError } from '../../testorbit/domain/errors.js';
+import { ElementIdentityError, TestOrbitError } from '../../testorbit/domain/errors.js';
 import { parseScreenElements } from '../../testorbit/domain/schemas.js';
-import { isPlatform, toScreenId, toVariantId, validateAppRoute } from '../../testorbit/domain/types.js';
+import { isPlatform, toElementId, toScreenId, toVariantId, validateAppRoute } from '../../testorbit/domain/types.js';
 import type { ElementId, LearnedScreenElement } from '../../testorbit/domain/types.js';
 import { writeFileWithBackup } from '../../testorbit/infrastructure/filesystem.js';
+import { createHierarchyProvider } from '../../testorbit/infrastructure/hierarchy-provider-factory.js';
 import { VariantStore } from '../../testorbit/infrastructure/variant-store.js';
 import { withErrorHandling, textResult } from '../../utils/response.js';
 import { getScreenSize, resolveTargetAndBackend } from './_shared.js';
@@ -22,6 +23,35 @@ import type { ToolModule } from '../types.js';
 
 export const toolName = 'orbit_learn_screen';
 export const workflow = 'ui-automation';
+
+/**
+ * Designated required subset for the default variant (B2): the screen
+ * title element plus the primary action — the first clickable, enabled
+ * interactive element that is not the title. Falls back to the first
+ * interactive element when there is no title and no clickable action.
+ * A title that is not interactive carries no element id and cannot be
+ * required, so it is skipped, not invented.
+ *
+ * @param interactive - Interactive nodes of the fresh dump.
+ * @param idFor - Stable element id of one node.
+ * @param titleNode - Screen title node, when one was found.
+ * @returns The designated required ids, de-duplicated.
+ */
+export function designateDefaultRequired(
+  interactive: readonly UiNode[],
+  idFor: (node: UiNode) => ElementId,
+  titleNode: UiNode | undefined,
+): ElementId[] {
+  const ids: ElementId[] = [];
+  if (titleNode !== undefined && interactive.includes(titleNode)) ids.push(idFor(titleNode));
+  const primary = interactive.find((node) => node !== titleNode && node.clickable && node.enabled);
+  if (primary !== undefined) ids.push(idFor(primary));
+  if (ids.length === 0 && interactive.length > 0) {
+    const first = interactive[0];
+    if (first !== undefined) ids.push(idFor(first));
+  }
+  return [...new Set(ids)];
+}
 
 function inputType(node: UiNode): 'text' | 'number' | 'password' | 'unknown' {
   const labels = `${node.contentDesc ?? ''} ${node.text ?? ''}`.toLowerCase();
@@ -56,11 +86,12 @@ export function register(server: McpServer) {
       appRoute: z.string().max(200).optional(),
       force: z.boolean().optional(),
       platform: z.string().optional(),
+      requiredIds: z.array(z.string().min(1).max(80)).optional().describe('Designated required element ids for the default variant; defaults to the title element + primary action.'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, withErrorHandling(async (args: {
     screenId: string; targetId?: string; projectPath?: string; tags?: string[]; appRoute?: string;
-    force?: boolean; platform?: string;
+    force?: boolean; platform?: string; requiredIds?: string[];
   }) => {
     // Format-only validation (B3/Phase 1 task 8): fails naming `appRoute`.
     validateAppRoute(args.appRoute);
@@ -78,6 +109,14 @@ export function register(server: McpServer) {
     const store = new VariantStore(projectRoot, platform);
     const useCase = new LearnScreenUseCase(store);
     const screenDir = store.screenDir(screenId);
+    if (platform !== 'android') {
+      throw new TestOrbitError(
+        'PLATFORM_NOT_SUPPORTED',
+        `Learning is not wired for platform "${platform}" yet: orbit_learn_screen captures a screenshot and builds a screen map from the Android hierarchy, which does not exist on ${platform}.`,
+        'Learn the variant from a hierarchy dump with orbit learn --platform <platform> --hierarchy-file <path>, or learn the screen on Android.',
+        { platform },
+      );
+    }
     const { target, backend } = await resolveTargetAndBackend(args.targetId);
     const [shot, xml, display] = await Promise.all([
       backend.screenshot(target.id),
@@ -93,7 +132,11 @@ export function register(server: McpServer) {
     const idFor = (node: UiNode): ElementId => {
       const id = ids.get(node.ref);
       if (id === undefined) {
-        throw new Error(`No stable element id derived for node ${node.ref}; this is an internal invariant failure.`);
+        throw new ElementIdentityError(
+          `No stable element id derived for node ${node.ref}; this is an internal invariant failure.`,
+          'Re-learn the screen; if the failure repeats, the node carries no resourceId, contentDesc, or anchoring ancestor.',
+          { nodeRef: node.ref, screenId: args.screenId },
+        );
       }
       return id;
     };
@@ -124,17 +167,29 @@ export function register(server: McpServer) {
     }
     // The use case owns elements.json (canonical lean format, one selector
     // per id) and the default variant file, with .bak backups on re-learn.
-    // The default variant's required set defaults to every interactive id
-    // present: the tool has no designated subset to pass, so the
-    // use-case default applies (B2's designated subset is recorded when
-    // a variant is learned with designated required ids).
+    // The hierarchy for the use case comes from the B1 factory, wrapping
+    // the already-captured XML so the device is dumped once. The default
+    // variant's required set is designated (B2): the caller-supplied
+    // requiredIds, else the title element + primary action — never every
+    // interactive element by default.
+    const screenTitleNode = nodes.find((node) => (node.text || node.contentDesc) && node.bounds.top < display.height * 0.15 && node.bounds.left < display.width * 0.6);
+    const requiredIds = args.requiredIds !== undefined
+      ? args.requiredIds.map((id) => toElementId(id))
+      : designateDefaultRequired(interactive, idFor, screenTitleNode);
+    const provider = createHierarchyProvider('android', {
+      android: {
+        dumpXml: () => Promise.resolve(xml),
+        getDisplay: () => Promise.resolve(display),
+      },
+    });
     const learned = useCase.learnVariant({
       projectRoot,
       platform,
       screenId,
       variantId: toVariantId('default'),
-      nodes,
+      nodes: await provider.dumpHierarchy(),
       display,
+      requiredIds,
     });
     const inputs = interactive.filter((node) => (node.className ?? '').toLowerCase().includes('edittext') || node.focusable);
     const fields = inputs.map((node) => ({
@@ -143,7 +198,6 @@ export function register(server: McpServer) {
       inputType: inputType(node),
       stableSelector: stableSelectorOf(node),
     }));
-    const screenTitleNode = nodes.find((node) => (node.text || node.contentDesc) && node.bounds.top < display.height * 0.15 && node.bounds.left < display.width * 0.6);
     const title = screenTitleNode?.contentDesc ?? screenTitleNode?.text ?? args.screenId;
     const extension = shot.mimeType === 'image/jpeg' ? 'jpg' : 'png';
     const screenshotPath = path.join(screenDir, `screenshot.${extension}`);

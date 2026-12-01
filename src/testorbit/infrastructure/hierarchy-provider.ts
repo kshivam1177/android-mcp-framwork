@@ -22,6 +22,14 @@ export interface HierarchyProvider {
   dumpHierarchy(): Promise<readonly CoreHierarchyNode[]>;
   /** Visible display size for the B6 present rule. */
   displaySize(): Promise<DisplaySize>;
+  /**
+   * Capture a screenshot as PNG bytes, when the provider can (m2).
+   * Absent when the source has no screenshot path (Flutter dump
+   * files, offline hierarchy files): the failure bundle then keeps
+   * `screenshotPath: null` by deliberate decision, with the hierarchy
+   * dump as the failure evidence.
+   */
+  captureScreenshot?(): Promise<Buffer>;
 }
 
 /** A hierarchy dump file: nodes plus the display they were captured on. */
@@ -153,10 +161,13 @@ export class AndroidHierarchyProvider implements HierarchyProvider {
   /**
    * @param dumpXml - Dumps the uiautomator hierarchy XML.
    * @param getDisplay - Returns the visible display size.
+   * @param screenshot - Optional screenshot capture (PNG bytes), for
+   *   failure bundles (m2).
    */
   constructor(
     private readonly dumpXml: () => Promise<string>,
     private readonly getDisplay: () => Promise<DisplaySize>,
+    private readonly screenshot?: () => Promise<Buffer>,
   ) {}
 
   /**
@@ -174,5 +185,21 @@ export class AndroidHierarchyProvider implements HierarchyProvider {
    */
   async displaySize(): Promise<DisplaySize> {
     return this.getDisplay();
+  }
+
+  /**
+   * @returns PNG bytes from the injected screenshot capture.
+   * @throws TestOrbitError when no screenshot capture was supplied.
+   */
+  async captureScreenshot(): Promise<Buffer> {
+    if (this.screenshot === undefined) {
+      throw new TestOrbitError(
+        'SCREENSHOT_UNAVAILABLE',
+        'This Android hierarchy provider was built without a screenshot capture.',
+        'Build the provider with a screenshot function, or accept a failure bundle without a screenshot.',
+        {},
+      );
+    }
+    return this.screenshot();
   }
 }

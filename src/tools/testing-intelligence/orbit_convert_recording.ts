@@ -5,6 +5,7 @@ import { withErrorHandling, textResult } from '../../utils/response.js';
 import type { ToolModule } from '../types.js';
 import { ConvertRecordingUseCase, testIdFromInput } from '../../testorbit/application/convert-recording.js';
 import type { GroundedElementOverride } from '../../testorbit/application/annotate-recording.js';
+import { parseLoadingIndicators } from '../../testorbit/application/maestro-export.js';
 import type { LoadingIndicator } from '../../testorbit/application/maestro-export.js';
 import { toElementId, toScreenId, toVariantId } from '../../testorbit/domain/types.js';
 import { readRecording } from '../../testorbit/infrastructure/recording-reader.js';
@@ -23,23 +24,11 @@ function parseJsonArg(value: string | undefined, name: string): unknown {
   }
 }
 
-/** Parse the optional loading-indicators JSON argument. */
-function parseLoadingIndicators(value: string | undefined): Record<string, LoadingIndicator> | undefined {
-  const parsed = parseJsonArg(value, 'loadingIndicatorsJson') as
-    | Record<string, { elementId?: unknown; text?: unknown }>
-    | undefined;
+/** Parse the optional loading-indicators JSON argument (shared schema, m6). */
+function parseLoadingIndicatorsArg(value: string | undefined): Record<string, LoadingIndicator> | undefined {
+  const parsed = parseJsonArg(value, 'loadingIndicatorsJson');
   if (parsed === undefined) return undefined;
-  const indicators: Record<string, LoadingIndicator> = {};
-  for (const [screenId, indicator] of Object.entries(parsed)) {
-    if (typeof indicator !== 'object' || indicator === null) {
-      throw new Error(`Invalid loadingIndicatorsJson: entry for screen "${screenId}" must be an object.`);
-    }
-    const entry: LoadingIndicator = {};
-    if (typeof indicator.elementId === 'string') entry.elementId = toElementId(indicator.elementId);
-    if (typeof indicator.text === 'string') entry.text = indicator.text;
-    indicators[screenId] = entry;
-  }
-  return indicators;
+  return parseLoadingIndicators(parsed);
 }
 
 /** Parse the optional host-agent LLM-vision grounding overrides JSON. */
@@ -79,6 +68,7 @@ export function register(server: McpServer) {
         platform: z.enum(['android', 'ios', 'flutter', 'web']).optional().default('android'),
         goal: z.string().optional().describe('Plain-language goal for the test case; defaults to the flow id.'),
         appId: z.string().optional().describe('Maestro app id; falls back to the learned screens\' appPackage.'),
+        appVersion: z.string().optional().describe('App version recorded in the test-case provenance, when known.'),
         loadingIndicatorsJson: z.string().optional().describe('Optional JSON object mapping screen id to { elementId?, text? } loading indicators.'),
         groundingOverridesJson: z.string().optional().describe('Optional JSON array of host-agent LLM-vision grounded elements: [{ actionId, elementId, screenId?, variantId?, detail? }].'),
       },
@@ -88,7 +78,7 @@ export function register(server: McpServer) {
       const projectRoot = path.resolve(args.projectPath ?? process.cwd());
       const platform = args.platform ?? 'android';
       const recording = readRecording(projectRoot, platform, args.flowId);
-      const loadingIndicators = parseLoadingIndicators(args.loadingIndicatorsJson);
+      const loadingIndicators = parseLoadingIndicatorsArg(args.loadingIndicatorsJson);
       const groundingOverrides = parseGroundingOverrides(args.groundingOverridesJson);
       const useCase = new ConvertRecordingUseCase(new VariantStore(projectRoot, platform));
       const result = useCase.convert({
@@ -98,6 +88,7 @@ export function register(server: McpServer) {
         testId: testIdFromInput(args.testId),
         ...(args.goal !== undefined ? { goal: args.goal } : {}),
         ...(args.appId !== undefined ? { appId: args.appId } : {}),
+        ...(args.appVersion !== undefined ? { appVersion: args.appVersion } : {}),
         ...(loadingIndicators !== undefined ? { loadingIndicators } : {}),
         ...(groundingOverrides !== undefined ? { groundingOverrides } : {}),
       });

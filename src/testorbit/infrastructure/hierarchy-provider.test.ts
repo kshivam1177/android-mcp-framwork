@@ -25,4 +25,21 @@ describe('AndroidHierarchyProvider', () => {
     expect(button?.ancestorChain).toEqual([nodes[0]?.ref]);
     expect(await provider.displaySize()).toEqual({ width: 1080, height: 2400 });
   });
+
+  it('captures a screenshot from the injected capture function (m2)', async () => {
+    const provider = new AndroidHierarchyProvider(
+      async () => XML,
+      async () => ({ width: 1080, height: 2400 }),
+      async () => Buffer.from('png-bytes'),
+    );
+    expect(await provider.captureScreenshot()).toEqual(Buffer.from('png-bytes'));
+  });
+
+  it('fails loudly when no screenshot capture was supplied (m2)', async () => {
+    const provider = new AndroidHierarchyProvider(
+      async () => XML,
+      async () => ({ width: 1080, height: 2400 }),
+    );
+    await expect(provider.captureScreenshot()).rejects.toMatchObject({ code: 'SCREENSHOT_UNAVAILABLE' });
+  });
 });

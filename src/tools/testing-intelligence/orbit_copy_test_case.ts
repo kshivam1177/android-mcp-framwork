@@ -4,6 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { withErrorHandling, textResult } from '../../utils/response.js';
 import type { ToolModule } from '../types.js';
 import { CopyTestUseCase } from '../../testorbit/application/copy-test.js';
+import { parseLoadingIndicators } from '../../testorbit/application/maestro-export.js';
 import { toTestId } from '../../testorbit/domain/types.js';
 
 export const toolName = 'orbit_copy_test_case';
@@ -22,17 +23,27 @@ export function register(server: McpServer) {
         fromPlatform: z.enum(['android', 'ios', 'flutter', 'web']).describe('Source platform.'),
         toPlatform: z.enum(['android', 'ios', 'flutter', 'web']).describe('Target platform.'),
         as: z.string().min(1).max(80).optional().describe('New test id on the target platform; defaults to the source id.'),
+        loadingIndicatorsJson: z.string().optional().describe('Optional JSON object mapping screen id to { elementId?, text? } loading indicators, re-emitted in the copied YAML (n5).'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     withErrorHandling(async (args) => {
       const projectRoot = path.resolve(args.projectPath ?? process.cwd());
+      let loadingIndicators: ReturnType<typeof parseLoadingIndicators> | undefined;
+      if (args.loadingIndicatorsJson !== undefined && args.loadingIndicatorsJson.trim() !== '') {
+        try {
+          loadingIndicators = parseLoadingIndicators(JSON.parse(args.loadingIndicatorsJson) as unknown);
+        } catch (error) {
+          throw new Error(`Invalid loadingIndicatorsJson: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
       const result = new CopyTestUseCase().copy({
         projectRoot,
         fromPlatform: args.fromPlatform,
         toPlatform: args.toPlatform,
         testId: toTestId(args.testId),
         ...(args.as !== undefined ? { newTestId: toTestId(args.as) } : {}),
+        ...(loadingIndicators !== undefined ? { loadingIndicators } : {}),
       });
       return textResult(
         `Copied test "${args.testId}" from ${args.fromPlatform} to ${args.toPlatform} as "${result.testCase.id}" (copied, unverified until its first green run). YAML at ${path.relative(projectRoot, result.yamlPath)}.`,

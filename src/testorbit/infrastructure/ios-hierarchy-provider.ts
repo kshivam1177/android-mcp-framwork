@@ -153,6 +153,45 @@ export function parseWdaSource(payload: unknown): CoreHierarchyNode[] {
 }
 
 /**
+ * Fetch the visible display size from WebDriverAgent `/window/size`.
+ *
+ * @param baseUrl - WebDriverAgent base URL, e.g. `http://127.0.0.1:8100`.
+ * @param fetchJson - Optional fetch override (tests inject fixture JSON).
+ * @returns The window size as the visible display size.
+ * @throws TestOrbitError when WebDriverAgent is unreachable or returns
+ *   no `{ value: { width, height } }` payload.
+ */
+export async function fetchWdaWindowSize(
+  baseUrl: string,
+  fetchJson?: (url: string) => Promise<unknown>,
+): Promise<DisplaySize> {
+  const url = `${baseUrl.replace(/\/$/, '')}/window/size`;
+  let payload: unknown;
+  try {
+    payload = fetchJson !== undefined ? await fetchJson(url) : await (await fetch(url)).json();
+  } catch (error) {
+    throw new TestOrbitError(
+      'WDA_UNREACHABLE',
+      `Could not reach WebDriverAgent at ${url}: ${error instanceof Error ? error.message : String(error)}`,
+      'Start the iOS simulator and WebDriverAgent, then retry on a Mac with a device.',
+      { url },
+    );
+  }
+  const value = isRecord(payload) ? payload['value'] : undefined;
+  const width = isRecord(value) && typeof value['width'] === 'number' ? value['width'] : undefined;
+  const height = isRecord(value) && typeof value['height'] === 'number' ? value['height'] : undefined;
+  if (width === undefined || height === undefined) {
+    throw new TestOrbitError(
+      'WDA_SOURCE_INVALID',
+      `WebDriverAgent ${url} returned no window size: expected { value: { width, height } }.`,
+      'Check that WebDriverAgent is running and /window/size returns JSON.',
+      { url },
+    );
+  }
+  return { width, height };
+}
+
+/**
  * Hierarchy provider backed by a live WebDriverAgent.
  *
  * @param baseUrl - WebDriverAgent base URL, e.g. `http://127.0.0.1:8100`.
@@ -188,6 +227,38 @@ export class WebDriverAgentHierarchyProvider implements HierarchyProvider {
       );
     }
     return parseWdaSource(payload);
+  }
+
+  /**
+   * Capture a screenshot from WebDriverAgent `/screenshot` (base64 PNG).
+   *
+   * @returns PNG bytes.
+   * @throws TestOrbitError when WebDriverAgent is unreachable or
+   *   returns no base64 screenshot.
+   */
+  async captureScreenshot(): Promise<Buffer> {
+    const url = `${this.baseUrl.replace(/\/$/, '')}/screenshot`;
+    let payload: unknown;
+    try {
+      payload = this.fetchJson !== undefined ? await this.fetchJson(url) : await (await fetch(url)).json();
+    } catch (error) {
+      throw new TestOrbitError(
+        'WDA_UNREACHABLE',
+        `Could not reach WebDriverAgent at ${url}: ${error instanceof Error ? error.message : String(error)}`,
+        'Start the iOS simulator and WebDriverAgent, then retry on a Mac with a device.',
+        { url },
+      );
+    }
+    const value = isRecord(payload) ? payload['value'] : undefined;
+    if (typeof value !== 'string' || value === '') {
+      throw new TestOrbitError(
+        'WDA_SOURCE_INVALID',
+        `WebDriverAgent ${url} returned no screenshot: expected { value: "<base64 png>" }.`,
+        'Check that WebDriverAgent is running and /screenshot returns JSON.',
+        { url },
+      );
+    }
+    return Buffer.from(value, 'base64');
   }
 
   /**

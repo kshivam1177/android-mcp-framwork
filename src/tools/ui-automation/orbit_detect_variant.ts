@@ -3,8 +3,12 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { DetectVariantUseCase, serialiseDetectionResult } from '../../testorbit/application/detect-variant.js';
 import { isPlatform, toScreenId } from '../../testorbit/domain/types.js';
+import type { Platform } from '../../testorbit/domain/types.js';
 import { TestOrbitError } from '../../testorbit/domain/errors.js';
-import { AndroidHierarchyProvider, dumpNodesToCore, readHierarchyDumpFile } from '../../testorbit/infrastructure/hierarchy-provider.js';
+import { dumpNodesToCore, readHierarchyDumpFile } from '../../testorbit/infrastructure/hierarchy-provider.js';
+import type { HierarchyProvider } from '../../testorbit/infrastructure/hierarchy-provider.js';
+import { createHierarchyProvider } from '../../testorbit/infrastructure/hierarchy-provider-factory.js';
+import { fetchWdaWindowSize } from '../../testorbit/infrastructure/ios-hierarchy-provider.js';
 import { VariantStore } from '../../testorbit/infrastructure/variant-store.js';
 import { dumpHierarchyWithRetry, getScreenSize, resolveTargetAndBackend } from './_shared.js';
 import { withErrorHandling, textResult } from '../../utils/response.js';
@@ -12,6 +16,40 @@ import type { ToolModule } from '../types.js';
 
 export const toolName = 'orbit_detect_variant';
 export const workflow = 'ui-automation';
+
+/**
+ * Build the live hierarchy provider for the platform (B1 factory).
+ * Android wraps the connected target's backend; iOS talks to
+ * WebDriverAgent (`wdaUrl`, display from `/window/size`); Flutter
+ * reads a Patrol dump (`patrolDump`). Web has no provider and fails
+ * loudly here instead of degrading to Android.
+ */
+async function liveProvider(
+  platform: Platform,
+  args: { targetId?: string; wdaUrl?: string; patrolDump?: string },
+): Promise<HierarchyProvider> {
+  if (platform === 'android') {
+    const { target, backend } = await resolveTargetAndBackend(args.targetId);
+    return createHierarchyProvider('android', {
+      android: {
+        dumpXml: () => dumpHierarchyWithRetry(backend, target.id),
+        getDisplay: () => getScreenSize(target.id),
+        screenshot: () => backend.screenshot(target.id).then((shot) => shot.data),
+      },
+    });
+  }
+  if (platform === 'ios') {
+    const baseUrl = args.wdaUrl ?? 'http://127.0.0.1:8100';
+    const display = await fetchWdaWindowSize(baseUrl);
+    return createHierarchyProvider('ios', { ios: { baseUrl, display } });
+  }
+  if (platform === 'flutter') {
+    return createHierarchyProvider('flutter', {
+      ...(args.patrolDump !== undefined ? { flutter: { dumpFile: args.patrolDump } } : {}),
+    });
+  }
+  return createHierarchyProvider(platform, {});
+}
 
 export function register(server: McpServer) {
   return server.registerTool(toolName, {
@@ -24,10 +62,13 @@ export function register(server: McpServer) {
       projectPath: z.string().optional(),
       targetId: z.string().optional(),
       hierarchyFile: z.string().optional(),
+      wdaUrl: z.string().optional().describe('WebDriverAgent base URL for iOS, e.g. http://127.0.0.1:8100.'),
+      patrolDump: z.string().optional().describe('Patrol semantics dump JSON path for Flutter.'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, withErrorHandling(async (args: {
     screenId?: string; platform?: string; projectPath?: string; targetId?: string; hierarchyFile?: string;
+    wdaUrl?: string; patrolDump?: string;
   }) => {
     const platform = args.platform ?? 'android';
     if (!isPlatform(platform)) {
@@ -48,11 +89,7 @@ export function register(server: McpServer) {
       nodes = dumpNodesToCore(dump);
       display = dump.display;
     } else {
-      const { target, backend } = await resolveTargetAndBackend(args.targetId);
-      const provider = new AndroidHierarchyProvider(
-        () => dumpHierarchyWithRetry(backend, target.id),
-        () => getScreenSize(target.id),
-      );
+      const provider = await liveProvider(platform, args);
       nodes = await provider.dumpHierarchy();
       display = await provider.displaySize();
     }
