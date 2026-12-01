@@ -1,6 +1,6 @@
 {
   "name": "test-orbit",
-  "version": "0.1.52",
+  "version": "0.1.53",
   "description": "test-orbit — record once, replay fast, forever. A Model Context Protocol (MCP) server and CLI for testing any app: Android, iOS, Flutter and web. Record a flow once in plain language, replay it deterministically with zero LLM calls, export Maestro YAML or Playwright tests.",
   "type": "module",
   "license": "MIT",
