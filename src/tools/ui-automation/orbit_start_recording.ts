@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { startRecording, saveRecordingScreenshot } from '../../automation/recorder.js';
+import { isPlatform } from '../../testorbit/domain/types.js';
+import { TestOrbitError } from '../../testorbit/domain/errors.js';
 import { withErrorHandling, textResult } from '../../utils/response.js';
 import { resolveTargetAndBackend } from './_shared.js';
 import type { ToolModule } from '../types.js';
 
-export const toolName = 'start_recording';
+export const toolName = 'orbit_start_recording';
 export const workflow = 'ui-automation';
 
 export function register(server: McpServer) {
@@ -16,15 +18,26 @@ export function register(server: McpServer) {
       flowId: z.string().min(1).max(80).regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/),
       targetId: z.string().optional(),
       projectPath: z.string().optional(),
+      platform: z.string().optional().describe('Platform folder the recording is written under (android | ios | flutter | web). Defaults to android.'),
       redactText: z.boolean().optional().default(false).describe('When true, redact all typed text. Redacted text actions cannot be replayed until replaced in the recording JSON.'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  }, withErrorHandling(async (args: { flowId: string; targetId?: string; projectPath?: string; redactText?: boolean }) => {
+  }, withErrorHandling(async (args: { flowId: string; targetId?: string; projectPath?: string; platform?: string; redactText?: boolean }) => {
     const { target, backend } = await resolveTargetAndBackend(args.targetId);
+    const platform = args.platform ?? 'android';
+    if (!isPlatform(platform)) {
+      throw new TestOrbitError(
+        'INVALID_PLATFORM',
+        `Unsupported platform "${platform}": expected one of android, ios, flutter, web.`,
+        'Pass a supported platform.',
+        { platform },
+      );
+    }
     const started = await startRecording({
       flowId: args.flowId,
       deviceId: target.id,
       projectRoot: args.projectPath ?? process.cwd(),
+      platform,
       redactText: args.redactText,
     });
     let screenshotCaptured = false;
@@ -38,7 +51,7 @@ export function register(server: McpServer) {
     return textResult(`Started recording "${started.flowId}" on ${started.deviceId}.`, {
       ...started,
       screenshotCaptured,
-      recordingPath: `.androidmcp-framework/recordings/${started.flowId}.json (written when recording stops)`,
+      recordingPath: `.test-orbit/${started.platform}/recordings/${started.flowId}.json (written when recording stops)`,
     });
   }));
 }
