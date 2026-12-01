@@ -5,6 +5,7 @@
  * through `process.stdout.write`.
  */
 import { CopyTestUseCase } from '../../application/copy-test.js';
+import type { LoadingIndicator } from '../../application/maestro-export.js';
 import { TestOrbitError } from '../../domain/errors.js';
 import { isPlatform, toTestId } from '../../domain/types.js';
 import type { Platform, TestId } from '../../domain/types.js';
@@ -17,6 +18,8 @@ export interface CopyCommandOptions {
   testId: TestId;
   /** New id on the target platform; defaults to the source id. */
   newTestId?: TestId;
+  /** Loading indicators per screen id (n5); re-emits the loading pair. */
+  loadingIndicators?: Record<string, LoadingIndicator>;
   /** Output sink (defaults to stdout); injectable for tests. */
   write?: (text: string) => void;
 }
@@ -46,6 +49,7 @@ export async function runCopyCommand(options: CopyCommandOptions): Promise<numbe
     toPlatform: options.toPlatform,
     testId: options.testId,
     ...(options.newTestId !== undefined ? { newTestId: options.newTestId } : {}),
+    ...(options.loadingIndicators !== undefined ? { loadingIndicators: options.loadingIndicators } : {}),
   });
   write(
     `${JSON.stringify(

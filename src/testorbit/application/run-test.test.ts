@@ -10,9 +10,22 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RunTestUseCase } from './run-test.js';
 import { toScreenId, toTestId } from '../domain/types.js';
+import type { CoreHierarchyNode } from '../domain/types.js';
+import type { DisplaySize } from '../core/screen-identity.js';
+import type { HierarchyProvider } from '../infrastructure/hierarchy-provider.js';
 import { MaestroRunner } from '../infrastructure/maestro-runner.js';
 import { VariantStore } from '../infrastructure/variant-store.js';
 import { freshNodes, writeFixtureScreenTree } from '../test-fixtures/variants.js';
+
+/** Live provider returning fixture nodes, with an optional screenshot method. */
+function fixtureProvider(ids: readonly string[], shot: Buffer | null): HierarchyProvider {
+  const base: HierarchyProvider = {
+    dumpHierarchy: async (): Promise<readonly CoreHierarchyNode[]> => freshNodes(toScreenId('login'), ids),
+    displaySize: async (): Promise<DisplaySize> => ({ width: 1080, height: 2400 }),
+  };
+  if (shot === null) return base;
+  return { ...base, captureScreenshot: async () => shot };
+}
 
 /** Temp project with the login screen learned and a saved test + YAML. */
 function makeProject(): { projectRoot: string; dumpFile: string; yamlPath: string } {
@@ -151,5 +164,63 @@ describe('RunTestUseCase — failures', () => {
     await expect(
       useCase.run({ projectRoot, platform: 'android', testId: toTestId('login-flow'), hierarchyFile: dumpFile }),
     ).rejects.toThrow(/No Maestro YAML for test "login-flow"/);
+  });
+
+  it('rejects platform=web until the Playwright path exists (m5)', async () => {
+    const useCase = new RunTestUseCase(new VariantStore(projectRoot, 'android'));
+    await expect(
+      useCase.run({ projectRoot, platform: 'web', testId: toTestId('login-flow'), hierarchyFile: dumpFile }),
+    ).rejects.toThrow(/Playwright path does not exist/);
+  });
+});
+
+describe('RunTestUseCase — failure screenshots (m2)', () => {
+  /** Run with a live fixture provider and return the failure bundle. */
+  async function runWithProvider(
+    ids: readonly string[],
+    shot: Buffer | null,
+    maestro?: MaestroRunner,
+  ): Promise<{ bundle: { screenshotPath: string | null } }> {
+    const useCase = new RunTestUseCase(new VariantStore(projectRoot, 'android'), maestro);
+    const result = await useCase.run({
+      projectRoot,
+      platform: 'android',
+      testId: toTestId('login-flow'),
+      hierarchyProvider: fixtureProvider(ids, shot),
+    });
+    expect(result.success).toBe(false);
+    expect(result.failureBundlePath).not.toBeNull();
+    const bundle = JSON.parse(fs.readFileSync(result.failureBundlePath as string, 'utf8')) as {
+      screenshotPath: string | null;
+    };
+    return { bundle };
+  }
+
+  it('saves the provider screenshot into the pre-flow failure bundle', async () => {
+    const { bundle } = await runWithProvider(
+      ['login.otp-field', 'login.verify-otp', 'login.help', 'login.back'],
+      Buffer.from('pre-flow-png'),
+    );
+    expect(bundle.screenshotPath).not.toBeNull();
+    expect(bundle.screenshotPath).toMatch(/pre-flow-screenshot\.png$/);
+    expect(fs.existsSync(bundle.screenshotPath as string)).toBe(true);
+    expect(fs.readFileSync(bundle.screenshotPath as string)).toEqual(Buffer.from('pre-flow-png'));
+  });
+
+  it('keeps screenshotPath null when the provider offers no screenshot (deliberate)', async () => {
+    const { bundle } = await runWithProvider(['login.otp-field', 'login.verify-otp', 'login.help', 'login.back'], null);
+    expect(bundle.screenshotPath).toBeNull();
+  });
+
+  it('saves the provider screenshot into the post-run failure bundle', async () => {
+    const maestro = new MaestroRunner(async () => ({ stdout: '', stderr: 'flow failed\n', exitCode: 1 }));
+    const { bundle } = await runWithProvider(
+      ['login.username', 'login.password', 'login.submit', 'login.help', 'login.back'],
+      Buffer.from('post-run-png'),
+      maestro,
+    );
+    expect(bundle.screenshotPath).not.toBeNull();
+    expect(bundle.screenshotPath).toMatch(/post-run-screenshot\.png$/);
+    expect(fs.existsSync(bundle.screenshotPath as string)).toBe(true);
   });
 });

@@ -142,6 +142,17 @@ describe('ConvertRecordingUseCase — JSON + YAML output', () => {
     assertConvertedOutput(result, fs.readFileSync(result.testCasePath, 'utf8'), fs.readFileSync(result.envExamplePath, 'utf8'));
   });
 
+  it('populates provenance with device and appVersion, and no git sha outside a repo (n3)', () => {
+    const result = convert(loginCheckoutRecording(), { appVersion: '2.4.1' });
+    expect(result.testCase.provenance.device).toBe('emulator-5554');
+    expect(result.testCase.provenance.appVersion).toBe('2.4.1');
+    expect(result.testCase.provenance.gitHeadSha).toBeUndefined();
+    const saved = JSON.parse(fs.readFileSync(result.testCasePath, 'utf8')) as {
+      provenance: Record<string, unknown>;
+    };
+    expect(saved.provenance.device).toBe('emulator-5554');
+  });
+
   it('emits the loading pair before a navigation step when an indicator is known', () => {
     const result = convert(loginCheckoutRecording(), {
       loadingIndicators: { checkout: { text: 'Loading…' } },
@@ -160,6 +171,10 @@ describe('ConvertRecordingUseCase — JSON + YAML output', () => {
 });
 
 describe('ConvertRecordingUseCase — mapping table and failures', () => {
+  it('rejects platform=web until the Playwright path exists (m5)', () => {
+    expect(() => convert(loginCheckoutRecording(), { platform: 'web' })).toThrow(/Playwright path does not exist/);
+  });
+
   it('maps long_press, swipe, and key_press per the C2 table', () => {
     const result = convert(
       recording([

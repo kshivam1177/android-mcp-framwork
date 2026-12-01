@@ -20,8 +20,9 @@
  * `assertVisible` on the step's target resourceId. There is no
  * repo-side element-state assertion in v1 (B6/C2).
  */
+import { z } from 'zod';
 import { assertionElementIds } from '../core/assertions.js';
-import { ConversionError } from '../domain/errors.js';
+import { ConversionError, TestOrbitError } from '../domain/errors.js';
 import { parseMaestroFlow, renderMaestroYaml } from '../domain/maestro-schema.js';
 import type { MaestroCommand, MaestroFlow, MaestroSelector } from '../domain/maestro-schema.js';
 import type { TestCase, TestCaseStep } from '../domain/testcase-schemas.js';
@@ -36,6 +37,43 @@ export type SelectorResolver = (elementId: ElementId) => StableSelector;
 export interface LoadingIndicator {
   elementId?: ElementId;
   text?: string;
+}
+
+/** Zod schema for one loading indicator: `{ elementId?, text? }`. */
+const LoadingIndicatorSchema = z
+  .object({ elementId: z.string().min(1).optional(), text: z.string().min(1).optional() })
+  .strict();
+
+/** Zod schema for the loading-indicators map: screen id → indicator. */
+const LoadingIndicatorsSchema = z.record(z.string().min(1), LoadingIndicatorSchema);
+
+/**
+ * Parse loading indicators from unknown JSON (CLI `--loading-indicators`
+ * file or MCP `loadingIndicatorsJson` arg) — shared by both entry
+ * points so they accept the same shape (m6).
+ *
+ * @param value - Parsed JSON: `{ "<screenId>": { elementId?, text? } }`.
+ * @returns The validated indicators, keyed by screen id.
+ * @throws TestOrbitError (`INVALID_LOADING_INDICATORS`) on a bad shape.
+ */
+export function parseLoadingIndicators(value: unknown): Record<string, LoadingIndicator> {
+  const parsed = LoadingIndicatorsSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new TestOrbitError(
+      'INVALID_LOADING_INDICATORS',
+      `Invalid loading indicators: expected { "<screenId>": { elementId?, text? } } — ${parsed.error.issues.map((issue) => issue.message).join('; ')}`,
+      'Fix the loading-indicators file: one object per screen id, each with an elementId or a text.',
+      {},
+    );
+  }
+  const indicators: Record<string, LoadingIndicator> = {};
+  for (const [screenId, indicator] of Object.entries(parsed.data)) {
+    const entry: LoadingIndicator = {};
+    if (indicator.elementId !== undefined) entry.elementId = toElementId(indicator.elementId);
+    if (indicator.text !== undefined) entry.text = indicator.text;
+    indicators[screenId] = entry;
+  }
+  return indicators;
 }
 
 /** Options for building a Maestro flow from a test case. */
@@ -221,6 +259,17 @@ function loadingCommands(
   );
 }
 
+/** Bounded scroll-to-find (C2/M3): scroll until the step's target is visible, capped at 8 scrolls. */
+function scrollToFindCommand(step: TestCaseStep, resolveSelector: SelectorResolver): MaestroCommand {
+  return {
+    scrollUntilVisible: {
+      element: selectorForStep(step, resolveSelector),
+      direction: 'DOWN',
+      maxScrolls: 8,
+    },
+  };
+}
+
 /**
  * Build the ordered Maestro commands for a canonical test case.
  *
@@ -241,10 +290,20 @@ export function buildMaestroCommands(
     commands.push({
       launchApp: { ...(testCase.setup.clearAppData ? { clearState: true } : {}), appId: options.appId },
     });
+    // m1: the first step's own variant is asserted immediately after
+    // launchApp, proving the app landed on the expected screen before
+    // the first action runs.
+    const first = testCase.steps[0];
+    if (first !== undefined) {
+      commands.push(...variantAssertionCommands(screens, first.screen, first.variant));
+    }
   }
   let previous: TestCaseStep | undefined;
   for (const step of testCase.steps) {
     if (isNavigationStep(step, previous)) commands.push(...loadingCommands(step, options, resolveSelector));
+    if (step.action === 'tap' || step.action === 'long_press') {
+      commands.push(scrollToFindCommand(step, resolveSelector));
+    }
     commands.push(actionCommand(step, resolveSelector));
     commands.push(...assertCommands(step, screens));
     previous = step;

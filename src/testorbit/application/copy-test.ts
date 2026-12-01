@@ -12,8 +12,10 @@
  * no coordinate fallback.
  *
  * The target Maestro YAML is regenerated via the same export path the
- * converter uses. Loading pairs are NOT re-emitted on copy: they are
- * recording-time knowledge, not stored in the canonical JSON.
+ * converter uses. Loading pairs are re-emitted on copy when the caller
+ * supplies loading indicators (n5, same file/JSON shape as convert);
+ * without them nothing is re-emitted, because they are recording-time
+ * knowledge, not stored in the canonical JSON.
  *
  * Manual copy also works: in the working directory, copy the test
  * file (`cp <from>/testcases/<testId>.json
@@ -30,6 +32,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ConversionError } from '../domain/errors.js';
 import { buildMaestroFlow, elementSelectorMap, renderFlowYaml } from './maestro-export.js';
+import type { LoadingIndicator } from './maestro-export.js';
 import { parseTestCase } from '../domain/testcase-schemas.js';
 import type { TestCase, TestCaseStep } from '../domain/testcase-schemas.js';
 import type { ElementId, LearnedScreenElement, Platform, StableSelector, TestId } from '../domain/types.js';
@@ -37,6 +40,7 @@ import { toElementId } from '../domain/types.js';
 import { getPlatformDir, readFileText, writeFileAtomic } from '../infrastructure/filesystem.js';
 import type { ScreenData } from '../infrastructure/variant-store.js';
 import { VariantStore } from '../infrastructure/variant-store.js';
+import { assertRunnablePlatform } from './platform-guard.js';
 
 /** Inputs to one copy. */
 export interface CopyTestInput {
@@ -46,6 +50,8 @@ export interface CopyTestInput {
   testId: TestId;
   /** New id on the target platform; defaults to the source id. */
   newTestId?: TestId;
+  /** Loading indicators per screen id (n5); re-emits the loading pair. */
+  loadingIndicators?: Readonly<Record<string, LoadingIndicator>>;
 }
 
 /** Outcome of one copy. */
@@ -173,6 +179,8 @@ export class CopyTestUseCase {
    * @throws ConversionError naming the step and element on any unmapped element.
    */
   copy(input: CopyTestInput): CopyTestResult {
+    assertRunnablePlatform(input.fromPlatform);
+    assertRunnablePlatform(input.toPlatform);
     const fromStore = new VariantStore(input.projectRoot, input.fromPlatform);
     const toStore = new VariantStore(input.projectRoot, input.toPlatform);
     const fromDir = getPlatformDir(input.projectRoot, input.fromPlatform);
@@ -203,6 +211,18 @@ export class CopyTestUseCase {
       `${newTestId}.json`,
     );
     const appId = this.resolveAppId(input, targetScreens);
+    const yamlText = this.renderTargetYaml(input, testCase, targetScreens, targetMap, appId);
+    return this.writeOutputs(input, newTestId, testCase, yamlText);
+  }
+
+  /** Build the target Maestro flow and render its YAML (n5: indicators flow through). */
+  private renderTargetYaml(
+    input: CopyTestInput,
+    testCase: TestCase,
+    targetScreens: readonly ScreenData[],
+    targetMap: ReadonlyMap<ElementId, StableSelector>,
+    appId: string,
+  ): string {
     const flow = buildMaestroFlow(testCase, targetScreens, (elementId) => {
       const selector = targetMap.get(elementId);
       if (selector === undefined) {
@@ -213,13 +233,12 @@ export class CopyTestUseCase {
         );
       }
       return selector;
-    }, { appId });
-    const yamlText = renderFlowYaml(flow, {
+    }, { appId, ...(input.loadingIndicators !== undefined ? { loadingIndicators: input.loadingIndicators } : {}) });
+    return renderFlowYaml(flow, {
       sourceHash: createHash('sha256').update(JSON.stringify(testCase), 'utf8').digest('hex'),
       generatedAt: new Date().toISOString(),
       schemaVersion: 2,
     });
-    return this.writeOutputs(input, newTestId, testCase, yamlText);
   }
 
   /** Map one step's element id (and assert target id) to the target platform. */

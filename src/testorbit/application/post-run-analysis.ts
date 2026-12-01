@@ -4,7 +4,15 @@
  * against the expected `(screen, variant)`, and returns the bundle
  * inputs. The hierarchy loader and dump saver live here too: the
  * pre-flow check (in `run-test.ts`) shares them.
+ *
+ * Screenshot (m2): when the hierarchy provider offers
+ * `captureScreenshot`, the failure screenshot is captured here and
+ * saved next to the dump; when it does not (hierarchy-file runs,
+ * Flutter dump files), `screenshotPath` stays `null` by deliberate
+ * decision — the hierarchy dump is the failure evidence, and the
+ * bundle never pretends a screenshot exists.
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import { describeFingerprintDiff } from '../core/fingerprint.js';
 import type { DisplaySize } from '../core/screen-identity.js';
@@ -30,10 +38,39 @@ export interface HierarchySource {
 /** Outcome of post-run failure analysis. */
 export interface PostRunAnalysis {
   hierarchyPath: string;
+  /** Failure screenshot path, or null when the provider offers none (m2, deliberate). */
+  screenshotPath: string | null;
   diffSummary: string;
   actualScreen: string | null;
   actualVariant: string | null;
   checkedVariants: readonly string[];
+}
+
+/**
+ * Best-effort failure screenshot: capture from the provider when it
+ * offers one, save it into the run directory, and return its path.
+ * Any failure (no method, unreachable device) yields null — the
+ * hierarchy dump stays the failure evidence.
+ *
+ * @param source - Project, platform, and hierarchy source.
+ * @param dir - Run directory for the screenshot.
+ * @param name - Screenshot name (`pre-flow` or `post-run`).
+ * @returns The absolute screenshot path, or null.
+ */
+export async function captureFailureScreenshot(
+  source: HierarchySource,
+  dir: string,
+  name: string,
+): Promise<string | null> {
+  if (source.hierarchyProvider?.captureScreenshot === undefined) return null;
+  try {
+    const bytes = await source.hierarchyProvider.captureScreenshot();
+    const screenshotPath = path.join(dir, `${name}-screenshot.png`);
+    fs.writeFileSync(screenshotPath, bytes);
+    return screenshotPath;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -88,10 +125,12 @@ function summariseDetection(
   detection: ReturnType<DetectVariantUseCase['detectForScreen']>,
   expectedStep: { screen: string; variant: string },
   hierarchyPath: string,
+  screenshotPath: string | null,
 ): PostRunAnalysis {
   if (detection.kind === 'matched') {
     return {
       hierarchyPath,
+      screenshotPath,
       diffSummary: `Expected variant "${expectedStep.variant}" but detected "${detection.variantId}".`,
       actualScreen: detection.screenId,
       actualVariant: detection.variantId,
@@ -101,6 +140,7 @@ function summariseDetection(
   if (detection.kind === 'unknown') {
     return {
       hierarchyPath,
+      screenshotPath,
       diffSummary: detection.evidence.map((match) => describeFingerprintDiff(match.fingerprint)).join('\n'),
       actualScreen: null,
       actualVariant: null,
@@ -109,6 +149,7 @@ function summariseDetection(
   }
   return {
     hierarchyPath,
+    screenshotPath,
     diffSummary: `Ambiguous match: ${detection.candidates.join(', ')}.`,
     actualScreen: null,
     actualVariant: null,
@@ -137,6 +178,7 @@ export async function analysePostRun(
   try {
     const { nodes, display } = await loadHierarchy(source);
     const hierarchyPath = saveDump(dir, 'post-run', nodes, display);
+    const screenshotPath = await captureFailureScreenshot(source, dir, 'post-run');
     const detection = new DetectVariantUseCase(store).detectForScreen({
       projectRoot: source.projectRoot,
       platform: source.platform,
@@ -144,10 +186,11 @@ export async function analysePostRun(
       nodes,
       display,
     });
-    return summariseDetection(detection, expectedStep, hierarchyPath);
+    return summariseDetection(detection, expectedStep, hierarchyPath, screenshotPath);
   } catch {
     return {
       hierarchyPath: path.join(dir, 'pre-flow-hierarchy.json'),
+      screenshotPath: null,
       diffSummary: `${fallback} Post-run hierarchy dump failed, so no fresh diff is available.`,
       actualScreen: null,
       actualVariant: null,

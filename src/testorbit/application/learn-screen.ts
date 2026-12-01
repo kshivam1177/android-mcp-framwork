@@ -29,7 +29,7 @@
  * diff (`core/screen-diff.ts`), not by deleting base elements.
  */
 import path from 'node:path';
-import { computeFingerprintStamp, computeVariantFingerprintStamp } from '../core/fingerprint.js';
+import { computeVariantFingerprintStamp } from '../core/fingerprint.js';
 import { deriveElementIds } from '../core/element-id.js';
 import { stableSelectorOf } from '../core/matcher.js';
 import { isInteractiveNode } from '../core/screen-identity.js';
@@ -81,14 +81,6 @@ function sameIdSet(left: readonly ElementId[], right: readonly ElementId[]): boo
   if (left.length !== right.length) return false;
   const rightSet = new Set(right);
   return left.every((id) => rightSet.has(id));
-}
-
-/** Relaxed fingerprint of a required+excluded set (selectors only). */
-function relaxedFingerprint(ids: readonly ElementId[], byId: ReadonlyMap<ElementId, LearnedScreenElement>): string {
-  const selectors = ids
-    .map((id) => byId.get(id)?.selector)
-    .filter((selector): selector is NonNullable<typeof selector> => selector !== undefined);
-  return computeFingerprintStamp(selectors);
 }
 
 /** Learned base element for one fresh node. */
@@ -147,10 +139,9 @@ export class LearnScreenUseCase {
     this.validateDesignated(required, optional, presentIds);
     const existing = this.store.loadScreen(input.screenId);
     const merged = this.mergeBaseElements(existing?.baseElements ?? [], interactive, ids);
-    const byId = new Map(merged.map((element) => [element.id, element]));
     const others = (existing?.variants ?? []).filter((variant) => variant.variantId !== input.variantId);
     const excluded = this.deriveExcluded(others, presentIds);
-    this.rejectValueChange(others, required, excluded, byId);
+    this.rejectValueChange(others, required, excluded);
     const count = others.length + 1;
     if (count > VARIANT_FAIL_THRESHOLD) {
       throw new TestOrbitError(
@@ -243,19 +234,21 @@ export class LearnScreenUseCase {
     return [...universe].filter((id) => !presentIds.has(id)).sort();
   }
 
-  /** Reject a variant that differs from an existing one in values only. */
+  /**
+   * Reject a new variant whose component set is identical to an
+   * existing one — same required + excluded id sets — whatever its
+   * values. A different price, count, or timestamp is the same
+   * variant; learn a new variant only when the component set changes
+   * (m3: no relaxed-stamp escape hatch).
+   */
   private rejectValueChange(
     others: readonly VariantDefinition[],
     required: readonly ElementId[],
     excluded: readonly ElementId[],
-    byId: ReadonlyMap<ElementId, LearnedScreenElement>,
   ): void {
     for (const variant of others) {
       if (!sameIdSet(variant.required, required)) continue;
       if (!sameIdSet(variant.excluded, excluded)) continue;
-      const existingStamp = relaxedFingerprint([...variant.required, ...variant.excluded], byId);
-      const newStamp = relaxedFingerprint([...required, ...excluded], byId);
-      if (existingStamp !== newStamp) continue;
       throw new TestOrbitError(
         'VARIANT_VALUE_CHANGE',
         `Variant "${variant.variantId}" of this screen already has the same component set (same required+excluded elements): same component set, different values — not a new variant.`,

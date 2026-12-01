@@ -16,6 +16,7 @@ import { matchFingerprint } from './fingerprint.js';
 import type { FingerprintCheckInput, FingerprintMatchResult, LearnedFingerprintElement } from './fingerprint.js';
 import { findPresentNode } from './screen-identity.js';
 import type { DisplaySize } from './screen-identity.js';
+import { TestOrbitError } from '../domain/errors.js';
 import { toVariantId } from '../domain/types.js';
 import type { CoreHierarchyNode, ElementId, ScreenId, VariantId } from '../domain/types.js';
 
@@ -172,7 +173,12 @@ export function detectVariant(
   display: DisplaySize,
 ): VariantDetectionResult {
   if (candidates.length === 0) {
-    throw new Error('detectVariant requires at least one candidate variant.');
+    throw new TestOrbitError(
+      'INVALID_VARIANT',
+      'detectVariant requires at least one candidate variant.',
+      'Learn the screen first with orbit learn, then detect again.',
+      {},
+    );
   }
   const screenId = (candidates[0] as VariantCandidate).screenId;
   const combined = checkCombined(candidates, fresh, display);

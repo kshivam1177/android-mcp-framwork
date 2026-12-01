@@ -5,6 +5,7 @@
  * file. Output goes through `process.stdout.write`.
  */
 import { ConvertRecordingUseCase, testIdFromInput } from '../../application/convert-recording.js';
+import type { LoadingIndicator } from '../../application/maestro-export.js';
 import { TestOrbitError } from '../../domain/errors.js';
 import { isPlatform } from '../../domain/types.js';
 import type { Platform, TestId } from '../../domain/types.js';
@@ -21,6 +22,10 @@ export interface ConvertCommandOptions {
   goal?: string;
   /** Maestro app id; falls back to the learned screens' appPackage. */
   appId?: string;
+  /** App version for provenance, when known (n3). */
+  appVersion?: string;
+  /** Loading indicators per screen id (m6); emits the loading pair. */
+  loadingIndicators?: Record<string, LoadingIndicator>;
   /** Output sink (defaults to stdout); injectable for tests. */
   write?: (text: string) => void;
 }
@@ -53,6 +58,8 @@ export async function runConvertCommand(options: ConvertCommandOptions): Promise
     testId: options.testId,
     ...(options.goal !== undefined ? { goal: options.goal } : {}),
     ...(options.appId !== undefined ? { appId: options.appId } : {}),
+    ...(options.appVersion !== undefined ? { appVersion: options.appVersion } : {}),
+    ...(options.loadingIndicators !== undefined ? { loadingIndicators: options.loadingIndicators } : {}),
   });
   write(
     `${JSON.stringify(

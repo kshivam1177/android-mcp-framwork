@@ -77,6 +77,8 @@ function addContentDescToAndroidTree(projectRoot: string): void {
     'login.submit': 'Log in',
     'login.help': 'Help',
     'login.back': 'Back',
+    'login.otp-field': 'OTP code',
+    'login.verify-otp': 'Verify OTP',
   };
   for (const element of elements) {
     const desc = descs[element.id];
@@ -125,6 +127,47 @@ function buildCopyFixture(projectRoot: string): void {
   addContentDescToAndroidTree(projectRoot);
   writeIosTree(projectRoot);
   buildSourceTest(projectRoot);
+}
+
+/** Extend the iOS tree with the OTP elements + variant (n5 fixture). */
+function extendIosTreeWithOtp(projectRoot: string): void {
+  const iosElementsPath = path.join(projectRoot, '.test-orbit', 'ios', 'screens', 'login', 'elements.json');
+  const iosElements = JSON.parse(fs.readFileSync(iosElementsPath, 'utf8')) as Record<string, unknown>[];
+  iosElements.push(
+    { id: 'login.otp-field', stableSelector: { resourceId: 'com.shop.ios:id/otp_field', contentDesc: 'OTP code' }, clickable: true, enabled: true },
+    { id: 'login.verify-otp', stableSelector: { resourceId: 'com.shop.ios:id/verify_otp', contentDesc: 'Verify OTP' }, clickable: true, enabled: true },
+  );
+  fs.writeFileSync(iosElementsPath, JSON.stringify(iosElements, null, 2), 'utf8');
+  writeIosVariant(
+    path.join(projectRoot, '.test-orbit', 'ios', 'screens', 'login', 'variants'),
+    'login.otp',
+    ['login.otp-field', 'login.verify-otp'],
+    `sha256:${'c'.repeat(64)}`,
+  );
+}
+
+/** Build a two-variant Android source test (password -> OTP). */
+function buildTwoVariantSourceTest(projectRoot: string): void {
+  const recording: TestOrbitRecordingDocument = {
+    schemaVersion: 1,
+    flowId: 'login-otp-flow',
+    deviceId: 'emulator-5554',
+    startedAt: '2026-11-13T00:00:00.000Z',
+    stoppedAt: '2026-11-13T00:01:00.000Z',
+    durationMs: 1000,
+    actions: [
+      { id: 'tap-1', type: 'tap', timestamp: '2026-11-13T00:00:01.000Z', durationMs: 100, selector: { resourceId: 'com.shop.app:id/submit', contentDesc: 'Log in' } },
+      { id: 'tap-2', type: 'tap', timestamp: '2026-11-13T00:00:02.000Z', durationMs: 100, selector: { resourceId: 'com.shop.app:id/verify_otp', contentDesc: 'Verify OTP' } },
+    ],
+    screenshots: {},
+  };
+  new ConvertRecordingUseCase(new VariantStore(projectRoot, 'android')).convert({
+    projectRoot,
+    platform: 'android',
+    recording,
+    testId: toTestId('login-otp-flow'),
+    appId: 'com.shop.app',
+  });
 }
 
 describe('CopyTestUseCase', () => {
@@ -177,5 +220,57 @@ describe('CopyTestUseCase', () => {
         testId: toTestId('login-flow'),
       }),
     ).toThrow(/step 1.*login\.submit/);
+  });
+});
+
+describe('CopyTestUseCase — platform guard and loading indicators (m5, n5)', () => {
+  let projectRoot: string;
+
+  beforeEach(() => {
+    projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'test-orbit-copy-'));
+    buildCopyFixture(projectRoot);
+  });
+
+  afterEach(() => {
+    fs.rmSync(projectRoot, { recursive: true, force: true });
+  });
+
+  it('rejects platform=web as source or target until the Playwright path exists (m5)', () => {
+    expect(() =>
+      new CopyTestUseCase().copy({
+        projectRoot,
+        fromPlatform: 'web',
+        toPlatform: 'ios',
+        testId: toTestId('login-flow'),
+      }),
+    ).toThrow(/Playwright path does not exist/);
+    expect(() =>
+      new CopyTestUseCase().copy({
+        projectRoot,
+        fromPlatform: 'android',
+        toPlatform: 'web',
+        testId: toTestId('login-flow'),
+      }),
+    ).toThrow(/Playwright path does not exist/);
+  });
+
+  it('re-emits the loading pair when loading indicators are supplied (n5)', () => {
+    extendIosTreeWithOtp(projectRoot);
+    buildTwoVariantSourceTest(projectRoot);
+    const result = new CopyTestUseCase().copy({
+      projectRoot,
+      fromPlatform: 'android',
+      toPlatform: 'ios',
+      testId: toTestId('login-otp-flow'),
+      loadingIndicators: { login: { text: 'Loading…' } },
+    });
+    const commands = parseMaestroYaml(result.yamlText).commands;
+    const notVisibleAt = commands.findIndex((command) => 'assertNotVisible' in command);
+    const otpTapAt = commands.findIndex(
+      (command) => 'tapOn' in command && JSON.stringify(command).includes('verify_otp'),
+    );
+    expect(notVisibleAt).toBeGreaterThan(-1);
+    expect(notVisibleAt).toBeLessThan(otpTapAt);
+    expect(commands[notVisibleAt]).toEqual({ assertNotVisible: { text: 'Loading…' } });
   });
 });

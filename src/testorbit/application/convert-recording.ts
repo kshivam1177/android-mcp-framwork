@@ -34,9 +34,11 @@ import { toElementId, toTestId } from '../domain/types.js';
 import type { ElementId, Platform, ScreenId, TestId } from '../domain/types.js';
 import { annotateRecording } from './annotate-recording.js';
 import type { AnnotatedAction, GroundedElementOverride } from './annotate-recording.js';
+import { assertRunnablePlatform } from './platform-guard.js';
 import { buildMaestroFlow, elementSelectorMap, renderFlowYaml } from './maestro-export.js';
 import type { LoadingIndicator } from './maestro-export.js';
 import { getPlatformDir, readFileText, writeFileAtomic, writeFileWithBackup } from '../infrastructure/filesystem.js';
+import { gitHeadSha } from '../infrastructure/git.js';
 import type { VariantStore } from '../infrastructure/variant-store.js';
 
 /** Default per-step timeout (C1): 3,000 ms. */
@@ -54,6 +56,8 @@ export interface ConvertRecordingInput {
   goal?: string;
   /** Maestro app id; falls back to the learned screens' appPackage. */
   appId?: string;
+  /** App version for provenance, when the caller knows it (n3). */
+  appVersion?: string;
   /** Loading indicators per screen id (navigation steps only). */
   loadingIndicators?: Readonly<Record<string, LoadingIndicator>>;
   /** Host-agent LLM-vision grounding overrides, by action id (D7). */
@@ -220,9 +224,14 @@ export class ConvertRecordingUseCase {
    * @throws ConversionError naming the step or element on any unmappable input.
    */
   convert(input: ConvertRecordingInput): ConvertRecordingResult {
+    assertRunnablePlatform(input.platform);
     const screens = this.store.loadAllScreens();
     const annotated = annotateRecording(input.recording, screens, input.groundingOverrides ?? []);
     const { steps, envVars } = buildSteps(annotated);
+    // n3: provenance carries what is known — the app version when the
+    // caller passes it, the git HEAD of the project repo when it is
+    // one, and the recording device (the target) always.
+    const gitSha = gitHeadSha(input.projectRoot);
     const testCase: TestCase = parseTestCase(
       {
         schemaVersion: 2,
@@ -230,7 +239,13 @@ export class ConvertRecordingUseCase {
         goal: input.goal ?? input.recording.flowId,
         setup: { clearAppData: true, launchApp: true, disableAnimations: true },
         teardown: { clearAppData: true },
-        provenance: { model: 'unknown', promptHash: 'unknown' },
+        provenance: {
+          model: 'unknown',
+          promptHash: 'unknown',
+          ...(input.appVersion !== undefined ? { appVersion: input.appVersion } : {}),
+          ...(gitSha !== null ? { gitHeadSha: gitSha } : {}),
+          device: input.recording.deviceId,
+        },
         steps,
       },
       `${input.testId}.json`,

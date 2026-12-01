@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { detectVariant, identifyScreen } from './variant-match.js';
+import { TestOrbitError } from '../domain/errors.js';
 import {
   DISPLAY,
   checkoutCandidates,
@@ -14,6 +15,13 @@ import {
   loginCandidates,
 } from '../test-fixtures/variants.js';
 import { toScreenId } from '../domain/types.js';
+
+describe('detectVariant — input validation', () => {
+  it('fails with a typed error when there are no candidates', () => {
+    expect(() => detectVariant([], freshCheckoutCard(), DISPLAY)).toThrow(TestOrbitError);
+    expect(() => detectVariant([], freshCheckoutCard(), DISPLAY)).toThrow(/at least one candidate variant/);
+  });
+});
 
 describe('detectVariant — checkout', () => {
   it('detects the card variant from card fields', () => {

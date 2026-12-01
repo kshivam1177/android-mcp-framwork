@@ -74,6 +74,19 @@ function readElements(projectRoot: string, screenId: string): Array<Record<strin
   return JSON.parse(fs.readFileSync(filePath, 'utf8')) as Array<Record<string, unknown>>;
 }
 
+/** Learn input for the login.password variant (shared by the value-change tests). */
+function passwordLearnInput(projectRoot: string) {
+  return {
+    projectRoot,
+    platform: 'android',
+    screenId: toScreenId('login'),
+    variantId: toVariantId('login.password'),
+    nodes: freshLoginPassword(),
+    display: DISPLAY,
+    requiredIds: ['login.username', 'login.password', 'login.submit'].map(toElementId),
+  } as const;
+}
+
 /** Learn one synthetic variant (`screen.v<n>`, required `screen.el-<n>`). */
 function learnSynthetic(useCase: LearnScreenUseCase, projectRoot: string, ids: readonly string[], index: number) {
   return useCase.learnVariant({
@@ -233,21 +246,27 @@ describe('LearnScreenUseCase — rejections and guardrails', () => {
   });
 
   it('rejects learning a variant with the same component set and different values', () => {
-    const input = {
-      projectRoot,
-      platform: 'android',
-      screenId: toScreenId('login'),
-      variantId: toVariantId('login.password'),
-      nodes: freshLoginPassword(),
-      display: DISPLAY,
-      requiredIds: ['login.username', 'login.password', 'login.submit'].map(toElementId),
-    } as const;
+    const input = passwordLearnInput(projectRoot);
     useCase.learnVariant(input);
     const changedText = freshLoginPassword().map((node) =>
       node.resourceId === 'com.shop.app:id/password' ? { ...node, text: 'different-secret' } : node,
     );
     expect(() =>
       useCase.learnVariant({ ...input, variantId: toVariantId('login.password-copy'), nodes: changedText }),
+    ).toThrow(/same component set, different values/);
+  });
+
+  it('rejects a same-component-set variant even when a selector changed (m3: no stamp escape hatch)', () => {
+    const input = passwordLearnInput(projectRoot);
+    useCase.learnVariant(input);
+    // Same component set, but the password field's contentDesc changed,
+    // so its stable selector differs. The old relaxed-stamp comparison
+    // would have let this through; identical id sets alone must reject.
+    const changedSelector = freshLoginPassword().map((node) =>
+      node.resourceId === 'com.shop.app:id/password' ? { ...node, contentDesc: 'Enter your password' } : node,
+    );
+    expect(() =>
+      useCase.learnVariant({ ...input, variantId: toVariantId('login.password-copy'), nodes: changedSelector }),
     ).toThrow(/same component set, different values/);
   });
 

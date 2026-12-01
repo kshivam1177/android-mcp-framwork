@@ -10,7 +10,10 @@
  * (no `console.log` in test-orbit code, Part D).
  */
 import path from 'node:path';
-import { AndroidHierarchyProvider } from '../infrastructure/hierarchy-provider.js';
+import { createHierarchyProvider } from '../infrastructure/hierarchy-provider-factory.js';
+import type { HierarchyProvider } from '../infrastructure/hierarchy-provider.js';
+import { fetchWdaWindowSize } from '../infrastructure/ios-hierarchy-provider.js';
+import { loadingIndicatorsFromFlags } from './loading-indicators-flag.js';
 import { runCheckCommand } from './commands/check.js';
 import { runConvertCommand, convertTestIdFromCli } from './commands/convert.js';
 import { runCopyCommand, copyTestIdFromCli } from './commands/copy.js';
@@ -60,6 +63,7 @@ function usage(): string {
     'Commands:',
     '  detect --screen <id> [--platform <platform>] [--project <path>]',
     '         [--target <id>] [--hierarchy-file <path>]',
+    '         [--wda-url <url>] [--patrol-dump <path>]',
     '         Dump the live hierarchy, run variant detection, print the',
     '         variant id or unknown with evidence.',
     '  learn --screen <id> --variantId <name> [--required <a,b>]',
@@ -71,13 +75,18 @@ function usage(): string {
     '         Print the plan that would be recorded (dry-run is the',
     '         default); writes nothing. Live recording is via MCP.',
     '  convert --recording <flowId> --test <testId> [--goal <text>]',
-    '          [--app-id <id>] [--platform <platform>] [--project <path>]',
+    '          [--app-id <id>] [--app-version <version>]',
+    '          [--loading-indicators <file>]',
+    '          [--platform <platform>] [--project <path>]',
     '          Convert a recording to a JSON test case + Maestro YAML.',
+    '          The loading-indicators file is JSON like',
+    '          { "checkout": { "elementId": "checkout.spinner" } }.',
     '  run --test <testId> [--platform <platform>] [--project <path>]',
     '      [--target <id>] [--hierarchy-file <path>]',
+    '      [--wda-url <url>] [--patrol-dump <path>]',
     '      Pre-flow detection, then maestro test, then the failure bundle.',
     '  copy --test <testId> --from <platform> --to <platform>',
-    '       [--as <newTestId>] [--project <path>]',
+    '       [--as <newTestId>] [--loading-indicators <file>] [--project <path>]',
     '       Copy a test across platform folders, re-resolving elements.',
     '  generate-map [--platform <platform>] [--project <path>]',
     '       Generate <platform>/screen-map.json from learned screens',
@@ -94,17 +103,45 @@ function usage(): string {
 }
 
 /**
- * Build a live Android hierarchy provider from the connected target.
+ * Build a live hierarchy provider for the platform (B1 factory).
  *
+ * Android wraps the connected target's backend; iOS talks to
+ * WebDriverAgent (`--wda-url`, display from `/window/size`); Flutter
+ * reads a Patrol dump (`--patrol-dump <path>`). Web has no provider
+ * and fails loudly here instead of degrading to Android.
+ *
+ * @param platform - Target platform.
  * @param targetId - Optional target id; the default target when omitted.
- * @returns The provider wrapping the backend dump + screen size.
+ * @param flags - CLI flags (`wda-url`, `patrol-dump`).
+ * @returns The provider for the platform.
  */
-async function liveProvider(targetId: string | undefined): Promise<AndroidHierarchyProvider> {
-  const { target, backend } = await resolveTargetAndBackend(targetId);
-  return new AndroidHierarchyProvider(
-    () => dumpHierarchyWithRetry(backend, target.id),
-    () => getScreenSize(target.id),
-  );
+async function liveProvider(
+  platform: Platform,
+  targetId: string | undefined,
+  flags: ReadonlyMap<string, string>,
+): Promise<HierarchyProvider> {
+  if (platform === 'android') {
+    const { target, backend } = await resolveTargetAndBackend(targetId);
+    return createHierarchyProvider('android', {
+      android: {
+        dumpXml: () => dumpHierarchyWithRetry(backend, target.id),
+        getDisplay: () => getScreenSize(target.id),
+        screenshot: () => backend.screenshot(target.id).then((shot) => shot.data),
+      },
+    });
+  }
+  if (platform === 'ios') {
+    const baseUrl = flags.get('wda-url') ?? 'http://127.0.0.1:8100';
+    const display = await fetchWdaWindowSize(baseUrl);
+    return createHierarchyProvider('ios', { ios: { baseUrl, display } });
+  }
+  if (platform === 'flutter') {
+    const dumpFile = flags.get('patrol-dump');
+    return createHierarchyProvider('flutter', {
+      ...(dumpFile !== undefined ? { flutter: { dumpFile } } : {}),
+    });
+  }
+  return createHierarchyProvider(platform, {});
 }
 
 /** Dispatch `orbit learn` from parsed flags. */
@@ -122,7 +159,7 @@ async function runLearnCli(
   }
   const requiredFlag = flags.get('required');
   const learnedFrom = flags.get('learned-from');
-  const provider = hierarchyFile === undefined ? await liveProvider(flags.get('target')) : undefined;
+  const provider = hierarchyFile === undefined ? await liveProvider(platform, flags.get('target'), flags) : undefined;
   return runLearnCommand({
     projectRoot,
     platform,
@@ -170,6 +207,8 @@ async function runConvertCli(
   }
   const goal = flags.get('goal');
   const appId = flags.get('app-id');
+  const appVersion = flags.get('app-version');
+  const loadingIndicators = loadingIndicatorsFromFlags(flags);
   return runConvertCommand({
     projectRoot,
     platform,
@@ -177,6 +216,8 @@ async function runConvertCli(
     testId: convertTestIdFromCli(testFlag),
     ...(goal !== undefined ? { goal } : {}),
     ...(appId !== undefined ? { appId } : {}),
+    ...(appVersion !== undefined ? { appVersion } : {}),
+    ...(loadingIndicators !== undefined ? { loadingIndicators } : {}),
   });
 }
 
@@ -192,7 +233,7 @@ async function runRunCli(
     process.stdout.write('orbit run needs --test <testId>\n');
     return 1;
   }
-  const provider = hierarchyFile === undefined ? await liveProvider(flags.get('target')) : undefined;
+  const provider = hierarchyFile === undefined ? await liveProvider(platform, flags.get('target'), flags) : undefined;
   return runRunCommand({
     projectRoot,
     platform,
@@ -217,12 +258,14 @@ async function runCopyCli(
   const fromPlatform: Platform = isPlatform(fromFlag) ? fromFlag : 'android';
   const toPlatform: Platform = isPlatform(toFlag) ? toFlag : 'android';
   const asFlag = flags.get('as');
+  const loadingIndicators = loadingIndicatorsFromFlags(flags);
   return runCopyCommand({
     projectRoot,
     fromPlatform,
     toPlatform,
     testId: copyTestIdFromCli(testFlag),
     ...(asFlag !== undefined ? { newTestId: copyTestIdFromCli(asFlag) } : {}),
+    ...(loadingIndicators !== undefined ? { loadingIndicators } : {}),
   });
 }
 
@@ -241,7 +284,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const hierarchyFile = flags.get('hierarchy-file');
   if (command === 'detect') {
     const screenFlag = flags.get('screen');
-    const provider = hierarchyFile === undefined ? await liveProvider(flags.get('target')) : undefined;
+    const provider = hierarchyFile === undefined ? await liveProvider(platform, flags.get('target'), flags) : undefined;
     return runDetectCommand({
       projectRoot,
       platform,

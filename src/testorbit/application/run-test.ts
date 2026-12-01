@@ -28,8 +28,9 @@ import type { FailureBundle, RunReport, RunReportStep } from '../domain/testcase
 import type { Platform, TestId } from '../domain/types.js';
 import { toScreenId, toTestId } from '../domain/types.js';
 import { DetectVariantUseCase } from './detect-variant.js';
+import { assertRunnablePlatform } from './platform-guard.js';
 import { buildRunReport, createRunDir, readRunCoverage, writeFailureBundle, writeRunReport } from './report.js';
-import { analysePostRun, loadHierarchy, saveDump } from './post-run-analysis.js';
+import { analysePostRun, captureFailureScreenshot, loadHierarchy, saveDump } from './post-run-analysis.js';
 import type { HierarchyProvider } from '../infrastructure/hierarchy-provider.js';
 import { MaestroRunner } from '../infrastructure/maestro-runner.js';
 import { getPlatformDir, readFileText } from '../infrastructure/filesystem.js';
@@ -89,6 +90,7 @@ export class RunTestUseCase {
    * @throws RunnerError when the test case or YAML is missing, or Maestro is not installed.
    */
   async run(input: RunTestInput): Promise<RunTestResult> {
+    assertRunnablePlatform(input.platform);
     const startedAt = new Date().toISOString();
     const started = Date.now();
     const platformDir = getPlatformDir(input.projectRoot, input.platform);
@@ -135,6 +137,7 @@ export class RunTestUseCase {
     const started = Date.now();
     const { nodes, display } = await loadHierarchy(input);
     const dumpPath = saveDump(dir, 'pre-flow', nodes, display);
+    const screenshotPath = await captureFailureScreenshot(input, dir, 'pre-flow');
     const useCase = new DetectVariantUseCase(this.store);
     const detection = useCase.detectForScreen({
       projectRoot: input.projectRoot,
@@ -161,6 +164,7 @@ export class RunTestUseCase {
       diffSummary,
       checkedVariants: detection.kind === 'unknown' ? [...detection.checked] : [],
       hierarchyPath: dumpPath,
+      screenshotPath,
       error: `Pre-flow detection failed: ${diffSummary}`,
       maestroReportPath: undefined,
     });
@@ -177,6 +181,7 @@ export class RunTestUseCase {
       diffSummary: string;
       checkedVariants: readonly string[];
       hierarchyPath: string;
+      screenshotPath: string | null;
     },
   ): FailureBundle {
     return {
@@ -192,7 +197,7 @@ export class RunTestUseCase {
         checkedVariants: [...failure.checkedVariants],
       },
       hierarchyPath: failure.hierarchyPath,
-      screenshotPath: null,
+      screenshotPath: failure.screenshotPath,
       rerunCommand: `orbit run --test ${input.testId} --platform ${input.platform}`,
       createdAt: new Date().toISOString(),
     };
@@ -212,6 +217,7 @@ export class RunTestUseCase {
       diffSummary: string;
       checkedVariants: readonly string[];
       hierarchyPath: string;
+      screenshotPath: string | null;
       error: string;
       maestroReportPath: string | undefined;
     },
@@ -300,6 +306,7 @@ export class RunTestUseCase {
       diffSummary: analysis.diffSummary,
       checkedVariants: analysis.checkedVariants,
       hierarchyPath: analysis.hierarchyPath,
+      screenshotPath: analysis.screenshotPath,
       error: `Maestro run failed (exit code ${result.exitCode}).`,
       maestroReportPath: result.junitPath ?? undefined,
     });
