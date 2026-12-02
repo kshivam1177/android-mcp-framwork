@@ -12,8 +12,7 @@ on:
     inputs:
       publish_npm:
         description: Publish the master branch to the npm latest tag
-        type: boolean
-        required: true
+        type: boolean        required: true
         default: true
 
 concurrency:
@@ -72,7 +71,7 @@ jobs:
           CURRENT_VERSION="$(node -p "require('./package.json').version")"
           # Read all published versions, not just the latest dist-tag: dist-tags can lag
           # behind a version that has already been published.
-          PUBLISHED_VERSIONS="$(npm view androidmcp-framework versions --json --registry=https://registry.npmjs.org)"
+          PUBLISHED_VERSIONS="$(npm view test-orbit versions --json --registry=https://registry.npmjs.org)"
           NEXT_VERSION="$(node --input-type=module - "$CURRENT_VERSION" "$PUBLISHED_VERSIONS" <<'NODE'
           const [, , currentText, versionsText] = process.argv;
           const parse = (v) => v.split('-')[0].split('.').map((x) => Number.parseInt(x, 10));
@@ -115,7 +114,7 @@ jobs:
           echo "version=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
           echo "dist_tag=$DIST_TAG" >> "$GITHUB_OUTPUT"
           echo "target_branch=$TARGET_BRANCH" >> "$GITHUB_OUTPUT"
-          echo "Publishing AndroidMCP Framework $NEXT_VERSION from $TARGET_BRANCH using npm tag $DIST_TAG"
+          echo "Publishing test-orbit $NEXT_VERSION from $TARGET_BRANCH using npm tag $DIST_TAG"
       - name: Build release package
         id: release-package
         env:
@@ -123,9 +122,9 @@ jobs:
         run: |
           set -euo pipefail
           npm run build
-          mkdir -p "$RUNNER_TEMP/androidmcp-release"
-          npm pack --pack-destination "$RUNNER_TEMP/androidmcp-release"
-          echo "tarball=$RUNNER_TEMP/androidmcp-release/androidmcp-framework-${VERSION}.tgz" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/test-orbit-release"
+          npm pack --pack-destination "$RUNNER_TEMP/test-orbit-release"
+          echo "tarball=$RUNNER_TEMP/test-orbit-release/test-orbit-${VERSION}.tgz" >> "$GITHUB_OUTPUT"
       - name: Publish package using npm trusted publishing
         env:
           DIST_TAG: ${{ steps.release-version.outputs.dist_tag }}
@@ -135,16 +134,16 @@ jobs:
           VERSION: ${{ steps.release-version.outputs.version }}
         run: |
           set -euo pipefail
-          REGISTRY_DIR="$RUNNER_TEMP/androidmcp-smoke-registry"
-          ARTIFACT_DIR="$RUNNER_TEMP/androidmcp-smoke-artifact"
+          REGISTRY_DIR="$RUNNER_TEMP/test-orbit-smoke-registry"
+          ARTIFACT_DIR="$RUNNER_TEMP/test-orbit-smoke-artifact"
           mkdir -p "$REGISTRY_DIR" "$ARTIFACT_DIR"
           installed=false
           for attempt in 1 2 3 4 5 6 7 8; do
-            if npm install --prefix "$REGISTRY_DIR" "androidmcp-framework@${VERSION}" --registry=https://registry.npmjs.org; then
+            if npm install --prefix "$REGISTRY_DIR" "test-orbit@${VERSION}" --registry=https://registry.npmjs.org; then
               installed=true
               break
             fi
-            echo "npm registry has not propagated androidmcp-framework@${VERSION} yet (attempt ${attempt}/8); retrying in 5 seconds."
+            echo "npm registry has not propagated test-orbit@${VERSION} yet (attempt ${attempt}/8); retrying in 5 seconds."
             sleep 5
           done
           if [ "$installed" = true ]; then
