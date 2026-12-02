@@ -12,7 +12,8 @@ on:
     inputs:
       publish_npm:
         description: Publish the master branch to the npm latest tag
-        type: boolean        required: true
+        type: boolean
+        required: true
         default: true
 
 concurrency:
